@@ -1,14 +1,17 @@
 import * as store from './store.js';
+import { initHome, runSplash } from './home.js';
+import { initPcLink } from './pclink.js';
+import { initUpdater } from './updater.js';
 import { ICONS } from './icons.js';
 import {
-  PAGE_W, PAGE_H, BACKGROUNDS, cartesian, drawPage, drawLiveStroke, drawBgThumb, getImage,
+  PAGE_W, PAGE_H, BACKGROUNDS, drawPage, drawLiveStroke, drawBgThumb, getImage,
 } from './render.js';
 import {
   itemBBox, unionBBox, rectsIntersect, distToStroke, eraseFromStroke, recognizeShape,
   translatePts, scalePts, roundPts, pathLength,
 } from './geometry.js';
-import { compile, sampleFunction } from './mathexpr.js';
-import { loadMathJax, texToSvg, svgDataUrl, PALETTE } from './formula.js';
+import { loadMathJax, texToSvg, svgDataUrl } from './formula.js';
+import { ELEMENTS, newElement, drawElementThumb, sampleExplicit, sampleImplicit } from './elements.js';
 import { buildPdf, savePdf, fileStamp } from './pdf.js';
 
 // ============================================================
@@ -19,7 +22,7 @@ const DEFAULTS = {
   color: '#111827', width: 4, hl: false, shapes: true, eraserSize: 26, eraserMode: 'partial', calibrated: false,
 };
 let settings = { ...DEFAULTS };
-let doc = null;            // { pages: [...], cur }
+let doc = null;            // pizarra abierta: { pages: [...], cur }
 let tool = 'pen';
 let thumbHeld = false;
 const history = new Map(); // pageId -> { u: [], r: [] }
@@ -34,19 +37,114 @@ const COLORS = ['#111827', '#2563eb', '#dc2626', '#16a34a', '#ea580c', '#7c3aed'
 function newPage(bg = 'grid') { return { id: uid(), bg, unit: 1, items: [] }; }
 
 // ============================================================
-// Persistencia
+// Persistencia: varias pizarras (una por alumno o tema)
 // ============================================================
+let nbIndex = [];          // [{ id, name, created, updated, pages, thumb }]
+let currentNb = null;
 let saveTimer = 0;
 function markDirty() {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(saveNow, 700);
 }
+function makeThumb(d) {
+  try {
+    const c = document.createElement('canvas'); c.width = 480; c.height = 216;
+    const x = c.getContext('2d');
+    x.setTransform(480 / PAGE_W, 0, 0, 216 / PAGE_H, 0, 0);
+    drawPage(x, d.pages[Math.min(d.cur || 0, d.pages.length - 1)]);
+    return c.toDataURL('image/jpeg', 0.78);
+  } catch { return ''; }
+}
 function saveNow() {
   clearTimeout(saveTimer);
-  store.set('doc', { pages: doc.pages, cur: doc.cur });
+  if (!doc || !currentNb) return;
+  store.set('nb:' + currentNb, { pages: doc.pages, cur: doc.cur });
+  const e = nbIndex.find(n => n.id === currentNb);
+  if (e) { e.updated = Date.now(); e.pages = doc.pages.length; e.thumb = makeThumb(doc); }
+  nbIndex.sort((a, b) => b.updated - a.updated);
+  store.set('nbIndex', nbIndex);
 }
 function saveSettings() { store.set('settings', { ...settings }); }
 document.addEventListener('visibilitychange', () => { if (document.hidden) saveNow(); });
+
+async function loadIndex() {
+  nbIndex = (await store.get('nbIndex')) || [];
+  if (!nbIndex.length) {
+    const old = await store.get('doc'); // versión anterior: una sola pizarra
+    if (old && old.pages && old.pages.some(p => p.items.length)) {
+      const id = uid();
+      await store.set('nb:' + id, old);
+      nbIndex = [{ id, name: 'Mi primera pizarra', created: Date.now(), updated: Date.now(), pages: old.pages.length, thumb: makeThumb(old) }];
+      await store.set('nbIndex', nbIndex);
+      await store.del('doc');
+    }
+  }
+}
+const notebooksApi = {
+  listNotebooks: () => nbIndex.slice().sort((a, b) => b.updated - a.updated),
+  async createNotebook(name) {
+    const id = uid(), d = { pages: [newPage()], cur: 0 };
+    await store.set('nb:' + id, d);
+    nbIndex.unshift({ id, name, created: Date.now(), updated: Date.now(), pages: 1, thumb: makeThumb(d) });
+    await store.set('nbIndex', nbIndex);
+    return id;
+  },
+  async renameNotebook(id, name) { const e = nbIndex.find(n => n.id === id); if (e) { e.name = name; await store.set('nbIndex', nbIndex); } },
+  async duplicateNotebook(id) {
+    const e = nbIndex.find(n => n.id === id); if (!e) return;
+    if (id === currentNb) saveNow();
+    const d = await store.get('nb:' + id); const nid = uid();
+    await store.set('nb:' + nid, d);
+    nbIndex.unshift({ ...e, id: nid, name: e.name + ' (copia)', created: Date.now(), updated: Date.now() });
+    await store.set('nbIndex', nbIndex);
+  },
+  async deleteNotebook(id) {
+    nbIndex = nbIndex.filter(n => n.id !== id);
+    await store.set('nbIndex', nbIndex); await store.del('nb:' + id);
+    if (currentNb === id) { currentNb = null; doc = null; }
+  },
+  openNotebook: (id, fromEl) => openNotebook(id, fromEl),
+  openCalibration: () => openCalibration(),
+  openSettings: () => openSettings(),
+  openPc: () => window.dispatchEvent(new Event('open-pc')),
+};
+
+async function openNotebook(id, fromEl) {
+  if (currentNb && currentNb !== id) saveNow();
+  const d = await store.get('nb:' + id);
+  doc = d && d.pages && d.pages.length ? d : { pages: [newPage()], cur: 0 };
+  if (doc.cur >= doc.pages.length) doc.cur = 0;
+  currentNb = id;
+  history.clear(); selection = []; $('#sel-bar').classList.add('hidden');
+  setTool('pen');
+  setZoom(1);
+  updatePageBadge(); updateUndoButtons();
+  drawStaticNow(); renderLive();
+  // animación: la miniatura "vuela" hasta ocupar la hoja
+  const img = fromEl && fromEl.querySelector('img');
+  if (img && fromEl.animate) {
+    const r0 = fromEl.getBoundingClientRect();
+    const fly = document.createElement('div'); fly.className = 'fly';
+    fly.innerHTML = `<img src="${img.src}">`;
+    Object.assign(fly.style, { left: r0.left + 'px', top: r0.top + 'px', width: r0.width + 'px', height: r0.height + 'px' });
+    document.body.appendChild(fly);
+    const tx = view.ox - r0.left, ty = view.oy - r0.top;
+    const sx = PAGE_W * view.s / r0.width, sy = PAGE_H * view.s / r0.height;
+    home.hide();
+    const anim = fly.animate([
+      { transform: 'translate(0,0) scale(1,1)', borderRadius: '10px', opacity: 1 },
+      { transform: `translate(${tx}px, ${ty}px) scale(${sx}, ${sy})`, borderRadius: '0px', opacity: 1, offset: 0.85 },
+      { transform: `translate(${tx}px, ${ty}px) scale(${sx}, ${sy})`, borderRadius: '0px', opacity: 0 },
+    ], { duration: 520, easing: 'cubic-bezier(.2,.8,.2,1)', fill: 'forwards' });
+    fly.style.transformOrigin = '0 0';
+    anim.onfinish = () => fly.remove();
+  } else home.hide();
+}
+function goHome() {
+  saveNow();
+  closePopovers(); clearSelection();
+  home.show(true);
+}
 
 // ============================================================
 // Deshacer / rehacer
@@ -75,7 +173,7 @@ function redo() {
   clearSelection(); afterChange();
 }
 function updateUndoButtons() {
-  const h = doc ? hist() : { u: [], r: [] };
+  const h = doc && currentNb ? hist() : { u: [], r: [] };
   $('[data-act="undo"]').classList.toggle('disabled', !h.u.length);
   $('[data-act="redo"]').classList.toggle('disabled', !h.r.length);
 }
@@ -249,7 +347,7 @@ function positionSelBar(r) {
   const showCrop = selection.length === 1 && selection[0].t === 'i';
   bar.querySelector('[data-sel="crop"]').classList.toggle('hidden', !showCrop);
   let edit = bar.querySelector('[data-sel="edit"]');
-  if (selection.length === 1 && selection[0].t === 'f') {
+  if (selection.length === 1 && (selection[0].t === 'f' || selection[0].t === 'e')) {
     if (!edit) { edit = document.createElement('button'); edit.dataset.sel = 'edit'; edit.textContent = 'Editar'; bar.prepend(edit); }
   } else if (edit) edit.remove();
   bar.classList.remove('hidden');
@@ -634,7 +732,7 @@ $('#sel-bar').addEventListener('click', (e) => {
     page().items = page().items.filter(it => !set.has(it)).concat(selection);
     afterChange();
   } else if (act === 'crop') openCrop(selection[0]);
-  else if (act === 'edit') openFormula(selection[0]);
+  else if (act === 'edit') { if (selection[0].t === 'f') openFormula(selection[0]); else openElementEdit(selection[0]); }
 });
 
 // ============================================================
@@ -830,6 +928,8 @@ $('#pop-insert').addEventListener('click', (e) => {
   const a = b.dataset.ins;
   if (a === 'formula') openFormula();
   if (a === 'graph') openGraph();
+  if (a === 'elements') openElements();
+  if (a === 'inbox') window.dispatchEvent(new Event('open-inbox'));
   if (a === 'image') $('#file-img').click();
   if (a === 'paste') pasteImage();
 });
@@ -838,24 +938,20 @@ $('#pop-menu').addEventListener('click', async (e) => {
   const b = e.target.closest('[data-menu]'); if (!b) return;
   closePopovers();
   const a = b.dataset.menu;
+  if (a === 'home') goHome();
   if (a === 'calibrate') openCalibration();
   if (a === 'settings') openSettings();
   if (a === 'pdf') exportPdf();
-  if (a === 'reset') {
-    if (!confirm('Esto borra todas las páginas de la pizarra. ¿Continuar?')) return;
-    doc = { pages: [newPage(page().bg)], cur: 0 };
-    history.clear(); goPage(0); saveNow();
-  }
 });
 
 // ============================================================
 // Diálogos genéricos
 // ============================================================
 function openDlg(id) { closePopovers(); $(id).classList.remove('hidden'); }
-function closeDlg(id) { $(id).classList.add('hidden'); }
+function closeDlg(id) { $(id).classList.add('hidden'); hideMathKeyboard(); }
 $$('.dlg').forEach(d => {
   d.addEventListener('click', (e) => {
-    if (e.target === d || e.target.closest('[data-close]')) d.classList.add('hidden');
+    if (e.target === d || e.target.closest('[data-close]')) { d.classList.add('hidden'); hideMathKeyboard(); }
   });
 });
 function anyDialogOpen() { return $$('.dlg').some(d => !d.classList.contains('hidden')) || !$('#calib').classList.contains('hidden'); }
@@ -873,58 +969,55 @@ function viewCenterWorld() {
 function visibleWorldSize() { const a = availRect(); return [a.w / view.s, a.h / view.s]; }
 
 // ============================================================
+// Editor visual (MathLive) — se carga solo cuando hace falta
+// ============================================================
+let mathkitP = null;
+function loadMathKit() {
+  if (window.MathKit) return Promise.resolve(window.MathKit);
+  if (!mathkitP) mathkitP = new Promise((res, rej) => {
+    const sc = document.createElement('script');
+    sc.src = 'vendor/mathkit.js';
+    sc.onload = () => res(window.MathKit);
+    sc.onerror = () => { mathkitP = null; rej(new Error('No se pudo cargar el editor de ecuaciones')); };
+    document.head.appendChild(sc);
+  });
+  return mathkitP;
+}
+const cleanTex = (t) => (t || '').replace(/\\placeholder(\[[^\]]*\])?\{[^}]*\}/g, '').trim();
+function hideMathKeyboard() { try { window.mathVirtualKeyboard && window.mathVirtualKeyboard.hide(); } catch {} }
+function mountField(wrapSel, value) {
+  return loadMathKit().then((MK) => {
+    const wrap = $(wrapSel);
+    wrap.innerHTML = '';
+    const mf = MK.makeField(wrap, value);
+    setTimeout(() => { mf.focus(); try { window.mathVirtualKeyboard.show({ animate: true }); } catch {} }, 80);
+    return mf;
+  }).catch((err) => { $(wrapSel).innerHTML = `<span class="mf-loading">${err.message}</span>`; throw err; });
+}
+
+const escapeHtml = (s) => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+// ============================================================
 // Fórmulas
 // ============================================================
 let editingFormula = null;
-let texTimer = 0;
-function setupPalette() {
-  const pal = $('.palette');
-  for (const [label, snip] of PALETTE) {
-    const b = document.createElement('button'); b.textContent = label; b.title = snip;
-    b.addEventListener('click', () => insertSnippet(snip));
-    pal.appendChild(b);
-  }
-}
-function insertSnippet(snip) {
-  const ta = $('#tex');
-  const s = ta.selectionStart ?? ta.value.length, e = ta.selectionEnd ?? ta.value.length;
-  const sel = ta.value.slice(s, e);
-  let text = snip, caret;
-  const hash = text.indexOf('#');
-  if (hash >= 0) { text = text.replace('#', sel); caret = s + hash + sel.length; }
-  else caret = s + text.length;
-  ta.value = ta.value.slice(0, s) + text + ta.value.slice(e);
-  ta.focus(); ta.setSelectionRange(caret, caret);
-  previewTex();
-}
+let texField = null;
 function openFormula(item = null) {
   editingFormula = item;
-  $('#tex').value = item ? item.tex : '';
   $('#tex-size').value = item ? String(item.size || 1) : '1';
   $('#tex-ok').textContent = item ? 'Guardar' : 'Insertar';
   openDlg('#dlg-formula');
-  $('#tex-preview').innerHTML = '<span style="color:#64748b">Cargando motor de fórmulas…</span>';
-  loadMathJax().then(previewTex).catch(err => { $('#tex-preview').innerHTML = `<span class="err">${err.message}</span>`; });
-  setTimeout(() => $('#tex').focus(), 50);
+  texField = null;
+  mountField('#tex-wrap', item ? item.tex : '').then(mf => { texField = mf; }).catch(() => {});
+  loadMathJax().catch(() => {});
 }
-function previewTex() {
-  clearTimeout(texTimer);
-  texTimer = setTimeout(() => {
-    if (!window.MathJax || !window.MathJax.tex2svg) return;
-    const tex = $('#tex').value.trim();
-    const pv = $('#tex-preview');
-    if (!tex) { pv.innerHTML = '<span style="color:#94a3b8">Vista previa</span>'; return; }
-    try { const r = texToSvg(tex, settings.color === '#ffffff' ? '#111827' : settings.color); pv.innerHTML = r.svg; }
-    catch (err) { pv.innerHTML = `<span class="err">${escapeHtml(err.message)}</span>`; }
-  }, 120);
-}
-const escapeHtml = (s) => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-$('#tex').addEventListener('input', previewTex);
-$('#tex-ok').addEventListener('click', () => {
-  const tex = $('#tex').value.trim();
-  if (!tex || !window.MathJax || !window.MathJax.tex2svg) return;
+$('#tex-ok').addEventListener('click', async () => {
+  if (!texField) return;
+  const tex = cleanTex(texField.value);
+  if (!tex) { toast('Escribe una fórmula'); return; }
+  try { await loadMathJax(); } catch (err) { toast(err.message); return; }
   let r;
-  const color = editingFormula ? editingFormula.color : settings.color;
+  const color = editingFormula ? editingFormula.color : (settings.color === '#ffffff' ? '#111827' : settings.color);
   try { r = texToSvg(tex, color); } catch (err) { toast('Revisa la fórmula: ' + err.message, 2600); return; }
   const size = +$('#tex-size').value;
   const ex = 20 * size;
@@ -933,12 +1026,12 @@ $('#tex-ok').addEventListener('click', () => {
   snapshot();
   if (editingFormula) {
     const old = editingFormula;
-    const it = { ...old, tex, size, src, w, h };
+    const it = { ...old, tex, size, src, w: w * (old.w / (old.baseW || old.w)) || w, h: h * (old.w / (old.baseW || old.w)) || h, baseW: w };
     page().items = page().items.map(x => x === old ? it : x);
     setSelection([it]);
   } else {
     const [cx, cy] = viewCenterWorld();
-    const it = { t: 'f', id: uid(), tex, size, color, src, x: cx - w / 2, y: cy - h / 2, w, h };
+    const it = { t: 'f', id: uid(), tex, size, color, src, x: cx - w / 2, y: cy - h / 2, w, h, baseW: w };
     page().items = page().items.concat([it]);
     setTool('select'); setSelection([it]);
   }
@@ -947,42 +1040,206 @@ $('#tex-ok').addEventListener('click', () => {
 });
 
 // ============================================================
-// Gráficas
+// Gráficas (siempre dentro de un plano cartesiano arrastrable)
 // ============================================================
-function openGraph() {
+const GRAPH_COLORS = ['#dc2626', '#2563eb', '#16a34a', '#7c3aed', '#ea580c', '#111827'];
+let fxField = null, fxTarget = null, fxColor = GRAPH_COLORS[0];
+function openGraph(target = null) {
+  fxTarget = target;
   $('#fx-err').textContent = '';
+  const sw = $('#fx-colors');
+  if (!sw.children.length) for (const c of GRAPH_COLORS) {
+    const b = document.createElement('button'); b.style.background = c; b.dataset.c = c;
+    b.addEventListener('click', () => { fxColor = c; [...sw.children].forEach(x => x.classList.toggle('on', x.dataset.c === c)); });
+    sw.appendChild(b);
+  }
+  const plane = target || findPlane();
+  const used = new Set((plane?.graphs || []).map(g => g.color));
+  fxColor = GRAPH_COLORS.find(c => !used.has(c)) || GRAPH_COLORS[0];
+  [...sw.children].forEach(x => x.classList.toggle('on', x.dataset.c === fxColor));
   openDlg('#dlg-graph');
-  setTimeout(() => $('#fx').focus(), 50);
+  fxField = null;
+  mountField('#fx-wrap', '').then(mf => {
+    fxField = mf;
+    mf.addEventListener('input', () => {
+      $('#fx-err').textContent = '';
+      $('#fx-prefix').style.visibility = mf.value.includes('=') ? 'hidden' : 'visible';
+    });
+    $('#fx-prefix').style.visibility = 'visible';
+  }).catch(() => {});
 }
-function parseNum(s) {
-  s = (s || '').trim().replace(',', '.').replace('−', '-');
-  if (!s) return null;
-  const v = Number(s);
-  return Number.isFinite(v) ? v : NaN;
+function findPlane() {
+  if (selection.length === 1 && selection[0].t === 'e' && selection[0].kind === 'plane') return selection[0];
+  const planes = page().items.filter(it => it.t === 'e' && it.kind === 'plane');
+  return planes[planes.length - 1] || null;
 }
-$('#fx-ok').addEventListener('click', () => {
-  const src = $('#fx').value;
-  let f;
-  try { f = compile(src); f(1); } catch (err) { $('#fx-err').textContent = err.message; return; }
-  const p = page();
-  if (p.bg !== 'cartesian') { p.bg = 'cartesian'; toast('Fondo cambiado a plano cartesiano'); }
-  const cart = cartesian(p);
-  let a = parseNum($('#fx-from').value), b = parseNum($('#fx-to').value);
-  if (Number.isNaN(a) || Number.isNaN(b)) { $('#fx-err').textContent = 'El intervalo debe ser numérico'; return; }
-  a = a === null ? cart.xMin : Math.max(cart.xMin, a);
-  b = b === null ? cart.xMax : Math.min(cart.xMax, b);
-  if (!(b > a)) { $('#fx-err').textContent = 'El intervalo no es válido'; return; }
-  const segs = sampleFunction(f, a, b, cart.toWorld, 0, PAGE_H);
-  if (!segs.length) { $('#fx-err').textContent = 'La función no tiene puntos visibles en esta zona'; return; }
-  const g = uid();
-  const color = settings.color === '#ffffff' || settings.color === '#facc15' ? '#2563eb' : settings.color;
-  const items = segs.map(pts => ({ t: 's', id: uid(), g, k: 1, color, w: 4.5, pts: roundPts(pts), fx: src.trim() }));
+function graphSpec(latex, MK) {
+  const s = cleanTex(latex);
+  if (!s) throw new Error('Escribe una ecuación');
+  const parts = s.split('=');
+  const isY = (t) => /^(y|f\(x\)|f\\left\(x\\right\))$/.test(t.replace(/\s+/g, ''));
+  let kind, f;
+  if (parts.length === 1) { f = MK.compileReal(s); kind = 'fn'; }
+  else if (parts.length === 2) {
+    const [L, R] = parts.map(t => t.trim());
+    if (!L || !R) throw new Error('Falta un lado de la ecuación');
+    if (isY(L) && !/(^|[^a-z\\])y/.test(R)) { f = MK.compileReal(R); kind = 'fn'; }
+    else if (isY(R) && !/(^|[^a-z\\])y/.test(L)) { f = MK.compileReal(L); kind = 'fn'; }
+    else { f = MK.compileReal(`\\left(${L}\\right)-\\left(${R}\\right)`); kind = 'imp'; }
+  } else throw new Error('Usa un solo signo =');
+  const ok = new Set(kind === 'fn' ? ['x'] : ['x', 'y']);
+  const extra = f.symbols.filter(v => !ok.has(v) && !['e', 'ExponentialE', 'Pi', 'pi', 'Pi'].includes(v));
+  if (extra.length) throw new Error(`No sé cuánto vale ${extra.join(', ')}. Usa solo x${kind === 'imp' ? ' e y' : ''}.`);
+  return { kind, f };
+}
+function sampleGraph(spec, plane) {
+  if (spec.kind === 'fn') return { mode: 'fn', segs: sampleExplicit(spec.f, plane) };
+  return { mode: 'seg', segs: sampleImplicit(spec.f, plane) };
+}
+$('#fx-ok').addEventListener('click', async () => {
+  if (!fxField) return;
+  const MK = await loadMathKit();
+  const latex = cleanTex(fxField.value);
+  let spec;
+  try { spec = graphSpec(latex, MK); } catch (err) { $('#fx-err').textContent = err.message; return; }
+  let plane = fxTarget && page().items.includes(fxTarget) ? fxTarget : findPlane();
+  let created = false;
+  if (!plane) {
+    const [cx, cy] = viewCenterWorld();
+    plane = newElement('plane', cx, cy, uid);
+    const [vw, vh] = visibleWorldSize();
+    const k = Math.min(1, vw * 0.85 / plane.w, vh * 0.85 / plane.h);
+    plane = scaleItem(plane, cx, cy, k);
+    created = true;
+  }
+  const g = { latex, color: fxColor, ...sampleGraph(spec, plane) };
+  if (!g.segs.length) { $('#fx-err').textContent = 'La gráfica no pasa por esta zona del plano. Cambia el rango en Editar.'; return; }
+  const nu = { ...plane, graphs: [...(plane.graphs || []), g] };
   snapshot();
-  p.items = p.items.concat(items);
+  page().items = created ? page().items.concat([nu]) : page().items.map(x => x === plane ? nu : x);
   closeDlg('#dlg-graph');
+  setTool('select'); setSelection([nu]);
   afterChange();
 });
-$('#fx').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#fx-ok').click(); });
+
+// ============================================================
+// Elementos
+// ============================================================
+function openElements() {
+  const grid = $('#dlg-elements .el-grid');
+  if (!grid.children.length) {
+    ELEMENTS.forEach((el, i) => {
+      const b = document.createElement('button'); b.dataset.kind = el.kind; b.style.animationDelay = (i * 40) + 'ms';
+      const cv = document.createElement('canvas'); cv.width = 360; cv.height = 168; b.appendChild(cv);
+      const sp = document.createElement('span'); sp.textContent = el.name; b.appendChild(sp);
+      grid.appendChild(b);
+      drawElementThumb(cv, el.kind);
+    });
+    grid.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-kind]'); if (!b) return;
+      insertElement(b.dataset.kind);
+    });
+  } else [...grid.children].forEach(b => { b.style.animation = 'none'; void b.offsetWidth; b.style.animation = ''; });
+  openDlg('#dlg-elements');
+}
+function insertElement(kind) {
+  const [cx, cy] = viewCenterWorld();
+  let it = newElement(kind, cx, cy, uid);
+  const [vw, vh] = visibleWorldSize();
+  const k = Math.min(1, vw * 0.8 / it.w, vh * 0.8 / it.h);
+  if (k < 1) it = scaleItem(it, cx, cy, k);
+  snapshot();
+  page().items = page().items.concat([it]);
+  closeDlg('#dlg-elements');
+  setTool('select'); setSelection([it]);
+  afterChange();
+}
+
+let editing = null;
+function numField(label, id, v) { return `<div class="ed-row"><label for="${id}">${label}</label><input type="number" id="${id}" value="${v}" step="any"></div>`; }
+async function openElementEdit(it) {
+  editing = it;
+  const body = $('#edit-body');
+  const names = Object.fromEntries(ELEMENTS.map(e => [e.kind, e.name]));
+  $('#edit-title').textContent = names[it.kind] || 'Editar';
+  if (it.kind === 'plane') {
+    body.innerHTML = `<div class="ed-row"><label>Eje x</label>de <input type="number" id="ed-xmin" value="${it.xmin}" step="any"> a <input type="number" id="ed-xmax" value="${it.xmax}" step="any"></div>
+      <div class="ed-row"><label>Eje y</label>de <input type="number" id="ed-ymin" value="${it.ymin}" step="any"> a <input type="number" id="ed-ymax" value="${it.ymax}" step="any"></div>
+      <div class="ed-row"><label class="chk"><input type="checkbox" id="ed-grid" ${it.grid !== false ? 'checked' : ''}> Cuadrícula</label></div>
+      <div class="ed-graphs" id="ed-graphs"></div>
+      <button class="ed-add" id="ed-addgraph">＋ Añadir gráfica a este plano</button>`;
+    editing.graphsDraft = (it.graphs || []).slice();
+    renderGraphList();
+    $('#ed-addgraph').onclick = () => { closeDlg('#dlg-edit'); openGraph(it); };
+  } else if (it.kind === 'numberline') {
+    body.innerHTML = numField('Desde', 'ed-min', it.min) + numField('Hasta', 'ed-max', it.max) + numField('Cada', 'ed-step', it.step);
+  } else if (it.kind === 'venn2' || it.kind === 'venn3') {
+    const n = it.kind === 'venn2' ? 2 : 3;
+    body.innerHTML = [...Array(n)].map((_, i) => `<div class="ed-row"><label>Conjunto ${i + 1}</label><input type="text" id="ed-l${i}" value="${escapeHtml(it.labels[i] || '')}" maxlength="12"></div>`).join('');
+  } else if (it.kind === 'unitcircle') {
+    body.innerHTML = `<div class="ed-row"><label>Mostrar</label><select id="ed-mode">
+      <option value="deg">Grados</option><option value="rad">Radianes</option><option value="coords">Coordenadas (cos, sen)</option></select></div>`;
+    $('#ed-mode').value = it.mode;
+  } else if (it.kind === 'table') {
+    body.innerHTML = numField('Filas', 'ed-rows', it.rows) + numField('Columnas', 'ed-cols', it.cols) +
+      `<div class="ed-row"><label>Encabezados</label><input type="text" id="ed-head" style="width:220px" value="${escapeHtml((it.head || []).join(', '))}" placeholder="x, y"></div>`;
+  }
+  openDlg('#dlg-edit');
+}
+async function renderGraphList() {
+  const box = $('#ed-graphs'); if (!box) return;
+  box.innerHTML = editing.graphsDraft.length ? '' : '<div class="hint">Este plano aún no tiene gráficas.</div>';
+  let mj = null;
+  try { await loadMathJax(); mj = true; } catch {}
+  editing.graphsDraft.forEach((g, i) => {
+    const row = document.createElement('div'); row.className = 'ed-graph';
+    let tex = escapeHtml(g.latex);
+    if (mj) { try { tex = texToSvg(g.latex, '#111').svg; } catch {} }
+    row.innerHTML = `<i style="background:${g.color}"></i><div class="tex">${tex}</div><button>Quitar</button>`;
+    row.querySelector('button').onclick = () => { editing.graphsDraft.splice(i, 1); renderGraphList(); };
+    box.appendChild(row);
+  });
+}
+const num = (id, d) => { const v = parseFloat($(id).value); return Number.isFinite(v) ? v : d; };
+$('#edit-ok').addEventListener('click', async () => {
+  const it = editing; if (!it) return;
+  let nu = { ...it }; delete nu.graphsDraft;
+  if (it.kind === 'plane') {
+    const xmin = num('#ed-xmin', it.xmin), xmax = num('#ed-xmax', it.xmax), ymin = num('#ed-ymin', it.ymin), ymax = num('#ed-ymax', it.ymax);
+    if (!(xmax > xmin) || !(ymax > ymin)) { toast('El inicio del eje debe ser menor que el final'); return; }
+    Object.assign(nu, { xmin, xmax, ymin, ymax, grid: $('#ed-grid').checked });
+    // conserva el centro y cabe en la caja que ocupaba antes
+    const ratio = (ymax - ymin) / (xmax - xmin);
+    const boxW = it.w, boxH = Math.max(it.h, it.w * 0.6);
+    nu.w = Math.min(boxW, boxH / ratio); nu.h = nu.w * ratio;
+    nu.x = it.x + it.w / 2 - nu.w / 2; nu.y = it.y + it.h / 2 - nu.h / 2;
+    const changed = xmin !== it.xmin || xmax !== it.xmax || ymin !== it.ymin || ymax !== it.ymax;
+    let graphs = it.graphsDraft || it.graphs || [];
+    if (changed && graphs.length) {
+      const MK = await loadMathKit();
+      graphs = graphs.map(g => { try { return { ...g, ...sampleGraph(graphSpec(g.latex, MK), nu) }; } catch { return g; } });
+    }
+    nu.graphs = graphs;
+  } else if (it.kind === 'numberline') {
+    const min = num('#ed-min', it.min), max = num('#ed-max', it.max), step = Math.abs(num('#ed-step', it.step));
+    if (!(max > min) || !(step > 0) || (max - min) / step > 200) { toast('Revisa el rango y el paso'); return; }
+    Object.assign(nu, { min, max, step });
+  } else if (it.kind === 'venn2' || it.kind === 'venn3') {
+    nu.labels = [0, 1, 2].slice(0, it.kind === 'venn2' ? 2 : 3).map(i => $('#ed-l' + i).value.trim() || 'ABC'[i]);
+  } else if (it.kind === 'unitcircle') nu.mode = $('#ed-mode').value;
+  else if (it.kind === 'table') {
+    const rows = Math.round(Math.min(30, Math.max(1, num('#ed-rows', it.rows))));
+    const cols = Math.round(Math.min(10, Math.max(1, num('#ed-cols', it.cols))));
+    nu.w = it.w * cols / it.cols; nu.h = it.h * rows / it.rows;
+    Object.assign(nu, { rows, cols, head: $('#ed-head').value.split(',').map(s => s.trim()) });
+  }
+  delete it.graphsDraft;
+  snapshot();
+  page().items = page().items.map(x => x === it ? nu : x);
+  closeDlg('#dlg-edit');
+  setSelection([nu]);
+  afterChange();
+});
 
 // ============================================================
 // Imágenes
@@ -1294,10 +1551,12 @@ function closeCalibration() { calib.on = false; $('#calib').classList.add('hidde
 window.addEventListener('pizarraBack', () => {
   if (!$('#calib').classList.contains('hidden')) return closeCalibration();
   const dlg = $$('.dlg').find(d => !d.classList.contains('hidden'));
-  if (dlg) return dlg.classList.add('hidden');
+  if (dlg) { const c = dlg.querySelector('[data-cancel],[data-close]'); if (c) c.click(); else dlg.classList.add('hidden'); hideMathKeyboard(); return; }
   if (closePopovers()) return;
+  if (!$('#card-menu').classList.contains('hidden')) return $('#card-menu').classList.add('hidden');
+  if (home.visible()) return toast('Para salir, desliza desde abajo');
   if (selection.length) return clearSelection();
-  toast('Para salir usa el gesto de inicio');
+  goHome();
 });
 
 // Atajos de teclado (útiles en computadora)
@@ -1316,25 +1575,49 @@ cvL.addEventListener('wheel', (e) => {
 // ============================================================
 // Inicio
 // ============================================================
+let home = null;
 async function init() {
   try {
     const native = window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform();
     if (native) ctxL = cvL.getContext('2d', { desynchronized: true }) || ctxL;
   } catch {}
+  const splash = runSplash();
   const s = await store.get('settings');
   if (s) settings = { ...DEFAULTS, ...s };
-  const d = await store.get('doc');
-  doc = d && d.pages && d.pages.length ? d : { pages: [newPage()], cur: 0 };
-  if (doc.cur >= doc.pages.length) doc.cur = 0;
-  setupToolbar(); setupPalette(); updateThumbIcon();
+  await loadIndex();
+  setupToolbar(); updateThumbIcon();
   thumb.classList.toggle('hidden', !settings.thumbShow);
   document.body.classList.toggle('autohide', settings.autohide);
+  home = initHome(notebooksApi);
   applyHand();
   resize();
-  setZoom(1);
-  updatePageBadge(); updateUndoButtons();
   window.addEventListener('resize', resize);
-  if (!settings.calibrated) setTimeout(() => openCalibration(true), 350);
+  initPcLink(appApi);
+  initUpdater(appApi);
+  await splash;
+  home.show(false);
+  if (!settings.calibrated) setTimeout(() => openCalibration(true), 900);
+  // precarga el editor de ecuaciones cuando el teléfono esté libre
+  setTimeout(() => { loadMathKit().catch(() => {}); }, 4000);
+}
+// API para los módulos de PC y actualizaciones
+const appApi = {
+  get home() { return home; },
+  toast, insertImageBlob, saveNow: () => saveNow(),
+  isBoardOpen: () => !!doc && !home.visible(),
+  addPagesWithImages: (urls) => addPagesWithImages(urls),
+};
+function addPagesWithImages(list) {
+  if (!doc) return;
+  snapshot();
+  const start = doc.cur + 1;
+  list.forEach(({ url, w, h }, i) => {
+    const k = Math.min(PAGE_W * 0.96 / w, PAGE_H * 0.96 / h);
+    const it = { t: 'i', id: uid(), src: url, w: w * k, h: h * k, x: (PAGE_W - w * k) / 2, y: (PAGE_H - h * k) / 2 };
+    doc.pages.splice(start + i, 0, { id: uid(), bg: 'blank', unit: 1, items: [it] });
+  });
+  goPage(start);
+  toast(`${list.length} ${list.length === 1 ? 'página añadida' : 'páginas añadidas'}`);
 }
 init();
 

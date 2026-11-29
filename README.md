@@ -12,6 +12,15 @@ Hecha para **Xiaomi Redmi Note 13 Pro** con lápiz capacitivo universal (JEDOUBA
 
 > Si el repositorio es público, cualquiera podría firmar un APK con esa llave. Para una app personal no es grave, pero lo ideal es dejar el repositorio **privado**.
 
+## Novedades de la app
+
+- **Inicio** con todas tus pizarras (por ejemplo, una por alumno), con miniaturas, renombrar, duplicar y eliminar.
+- **Editor visual de ecuaciones** con teclado de símbolos (fracciones, raíces, potencias, trigonometría, conjuntos…).
+- **Elementos arrastrables**: plano cartesiano (las gráficas viven dentro y se mueven con él), recta numérica, Venn de 2 y 3, círculo unitario y tabla de valores.
+- **Gráficas** de funciones `y = …` y de ecuaciones como `x² + y² = 25` o `x = 3`.
+- **Conectar con PC**: activa la opción en el inicio, abre en el navegador de la PC la dirección que muestra la app, escribe el PIN y arrastra imágenes o PDF (o pega capturas con Ctrl+V). Llegan a la **bandeja**; los PDF se pueden añadir como páginas.
+- **Actualizaciones**: al abrir, la app revisa si hay versión nueva en GitHub y la instala con un toque (requiere que el repositorio sea público).
+
 ## Uso rápido
 
 | Qué | Cómo |

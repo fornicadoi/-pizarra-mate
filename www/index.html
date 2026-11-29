@@ -83,7 +83,9 @@
 
 <div id="pop-insert" class="pop hidden">
   <button class="item" data-ins="formula"><b>∑</b> Fórmula</button>
-  <button class="item" data-ins="graph"><b>ƒ</b> Gráfica de función</button>
+  <button class="item" data-ins="graph"><b>ƒ</b> Graficar ecuación</button>
+  <button class="item" data-ins="elements"><b>⊞</b> Elementos (plano, recta, Venn…)</button>
+  <button class="item" data-ins="inbox"><b>⇄</b> Desde la PC (bandeja)</button>
   <button class="item" data-ins="image"><b>▣</b> Imagen de la galería</button>
   <button class="item" data-ins="paste"><b>⎘</b> Pegar imagen copiada</button>
 </div>
@@ -113,24 +115,17 @@
 </div>
 
 <div id="pop-menu" class="pop hidden">
+  <button class="item" data-menu="home">⌂ Inicio (mis pizarras)</button>
   <button class="item" data-menu="calibrate">◎ Calibrar lápiz</button>
   <button class="item" data-menu="settings">⚙ Ajustes</button>
   <button class="item" data-menu="pdf">⇩ Exportar PDF</button>
-  <button class="item danger" data-menu="reset">✕ Nueva pizarra (borra todo)</button>
 </div>
 
 <!-- Diálogos -->
-<div id="dlg-formula" class="dlg hidden">
+<div id="dlg-formula" class="dlg sheet hidden">
   <div class="dlg-box">
-    <h3>Fórmula</h3>
-    <div class="formula-wrap">
-      <div class="palette"></div>
-      <div class="formula-main">
-        <textarea id="tex" rows="2" spellcheck="false" autocapitalize="off" autocomplete="off" placeholder="\frac{-b \pm \sqrt{b^2-4ac}}{2a}"></textarea>
-        <div id="tex-preview"></div>
-      </div>
-    </div>
-    <div class="dlg-actions">
+    <div class="sheet-head">
+      <h3>Fórmula</h3>
       <select id="tex-size">
         <option value="0.7">Pequeña</option><option value="1" selected>Normal</option>
         <option value="1.5">Grande</option><option value="2.2">Muy grande</option>
@@ -139,25 +134,38 @@
       <button data-close>Cancelar</button>
       <button id="tex-ok" class="primary">Insertar</button>
     </div>
+    <div class="mf-wrap" id="tex-wrap"><span class="mf-loading">Cargando editor…</span></div>
   </div>
 </div>
 
-<div id="dlg-graph" class="dlg hidden">
+<div id="dlg-graph" class="dlg sheet hidden">
   <div class="dlg-box">
-    <h3>Graficar función</h3>
-    <div class="row"><label>y =</label><input id="fx" type="text" spellcheck="false" autocapitalize="off" autocomplete="off" placeholder="x^2 - 2x - 3"></div>
-    <div class="hint">Puedes usar: + − * / ^, paréntesis, sen cos tan raiz abs ln log exp, pi, e. Ejemplos: <code>2x+1</code>, <code>sen(x)</code>, <code>1/(x-2)</code>, <code>raiz(x+4)</code></div>
-    <div class="row">
-      <label>Desde x =</label><input id="fx-from" type="text" inputmode="decimal" placeholder="(todo)">
-      <label>hasta</label><input id="fx-to" type="text" inputmode="decimal" placeholder="(todo)">
-    </div>
-    <div id="fx-err" class="err"></div>
-    <div class="dlg-actions">
-      <span class="note">Se dibuja sobre el plano cartesiano de la página.</span>
+    <div class="sheet-head">
+      <h3>Graficar</h3>
+      <div class="swatches" id="fx-colors"></div>
       <span class="spacer"></span>
       <button data-close>Cancelar</button>
       <button id="fx-ok" class="primary">Graficar</button>
     </div>
+    <div class="mf-row"><span class="mf-prefix" id="fx-prefix">y =</span><div class="mf-wrap" id="fx-wrap"><span class="mf-loading">Cargando editor…</span></div></div>
+    <div class="hint" id="fx-hint">Escribe con el teclado de abajo. También acepta ecuaciones como <b>x² + y² = 25</b> o <b>x = 3</b>.</div>
+    <div id="fx-err" class="err"></div>
+  </div>
+</div>
+
+<div id="dlg-elements" class="dlg hidden">
+  <div class="dlg-box wide">
+    <h3>Elementos</h3>
+    <div class="el-grid"></div>
+    <div class="hint">Se colocan en el centro de la vista. Arrástralos con la herramienta Seleccionar; la esquina azul cambia el tamaño.</div>
+  </div>
+</div>
+
+<div id="dlg-edit" class="dlg hidden">
+  <div class="dlg-box">
+    <h3 id="edit-title">Editar</h3>
+    <div id="edit-body"></div>
+    <div class="dlg-actions"><span class="spacer"></span><button data-close>Cancelar</button><button id="edit-ok" class="primary">Aplicar</button></div>
   </div>
 </div>
 
@@ -206,6 +214,100 @@
     <button id="calib-save" class="primary">Guardar</button>
   </div>
   <button id="calib-close" aria-label="Cerrar">✕</button>
+</div>
+
+<!-- Inicio -->
+<div id="home" class="hidden">
+  <div class="h-bg"><div class="blob b1"></div><div class="blob b2"></div><div class="blob b3"></div><div class="h-gridbg"></div><div class="h-glyphs"></div></div>
+  <aside class="h-side">
+    <div class="h-brand anim" style="--i:0">
+      <div class="h-logo"></div>
+      <div><h1>Pizarra Mate</h1><p id="h-greet">Hola</p></div>
+    </div>
+    <button id="h-new" class="h-cta anim" style="--i:1"><span>Nueva pizarra</span></button>
+    <div class="h-actions">
+      <button class="h-act anim" id="h-pc" style="--i:2"><i></i><span><b>Conectar con PC</b><small id="h-pc-status">Envía ejercicios por Wi-Fi</small></span><em class="dot"></em></button>
+      <button class="h-act anim" id="h-calib" style="--i:3"><i></i><span><b>Calibrar lápiz</b><small>Corrige el desfase de la punta</small></span></button>
+      <button class="h-act anim" id="h-settings" style="--i:4"><i></i><span><b>Ajustes</b><small>Palma, suavizado, botón del pulgar</small></span></button>
+    </div>
+    <div class="h-foot anim" style="--i:5" id="h-version"></div>
+  </aside>
+  <main class="h-main">
+    <div id="h-update" class="h-update hidden"></div>
+    <div class="h-head anim" style="--i:1"><h2>Tus pizarras</h2><span id="h-count"></span></div>
+    <div class="h-cards" id="h-cards"></div>
+  </main>
+</div>
+
+<div id="card-menu" class="pop hidden">
+  <button class="item" data-cm="rename">✎ Renombrar</button>
+  <button class="item" data-cm="dup">⧉ Duplicar</button>
+  <button class="item danger" data-cm="delete">✕ Eliminar</button>
+</div>
+
+<div id="dlg-name" class="dlg hidden">
+  <div class="dlg-box small">
+    <h3 id="name-title">Nueva pizarra</h3>
+    <input type="text" id="name-input" maxlength="60" autocomplete="off" spellcheck="false">
+    <div class="dlg-actions"><span class="spacer"></span><button data-cancel>Cancelar</button><button id="name-ok" class="primary">Crear</button></div>
+  </div>
+</div>
+
+<div id="dlg-confirm" class="dlg hidden">
+  <div class="dlg-box small">
+    <h3 id="confirm-title"></h3>
+    <p id="confirm-text" class="hint"></p>
+    <div class="dlg-actions"><span class="spacer"></span><button data-cancel>Cancelar</button><button id="confirm-ok" class="primary danger-btn">Eliminar</button></div>
+  </div>
+</div>
+
+<!-- Conexión con la PC -->
+<div id="dlg-pc" class="dlg hidden">
+  <div class="dlg-box">
+    <div class="pc-head">
+      <h3>Conectar con PC</h3>
+      <label class="switch"><input type="checkbox" id="pc-switch"><span></span></label>
+    </div>
+    <div id="pc-body"></div>
+    <div class="dlg-actions"><button id="pc-inbox-btn">Ver bandeja</button><span class="spacer"></span><button data-close class="primary">Listo</button></div>
+  </div>
+</div>
+
+<div id="dlg-inbox" class="dlg hidden">
+  <div class="dlg-box wide">
+    <div class="pc-head"><h3>Bandeja de la PC</h3><span class="spacer"></span><button id="inbox-clear" class="ghost">Vaciar</button><button data-close>Cerrar</button></div>
+    <p class="hint" id="inbox-hint"></p>
+    <div id="inbox-grid"></div>
+  </div>
+</div>
+
+<div id="dlg-pdf" class="dlg hidden">
+  <div class="dlg-box wide">
+    <div class="pc-head"><h3 id="pdf-title">PDF</h3><span class="spacer"></span><button id="pdf-all" class="primary">Añadir todas como páginas nuevas</button><button data-close>Cerrar</button></div>
+    <p class="hint">Toca una página para ponerla en la hoja actual (luego puedes recortarla).</p>
+    <div id="pdf-pages"></div>
+  </div>
+</div>
+
+<div id="arrival" class="hidden"></div>
+
+<div id="dlg-update" class="dlg hidden">
+  <div class="dlg-box">
+    <div class="upd-head"><div class="upd-icon"></div><div><h3 id="upd-title">Novedades</h3><small id="upd-size"></small></div></div>
+    <div id="upd-notes"></div>
+    <div id="upd-perm" class="upd-perm hidden">Android necesita que permitas a Pizarra Mate instalar actualizaciones (solo una vez).
+      <button id="upd-perm-btn">Dar permiso</button></div>
+    <div id="upd-bar" class="upd-bar hidden"><i></i></div>
+    <div class="dlg-actions"><button data-close>Más tarde</button><span class="spacer"></span><button id="upd-go" class="primary">Actualizar ahora</button></div>
+  </div>
+</div>
+
+<!-- Pantalla de bienvenida -->
+<div id="splash">
+  <div class="sp-glow"></div>
+  <div class="sp-logo"></div>
+  <div class="sp-title"></div>
+  <div class="sp-sub">Tutorías de matemáticas</div>
 </div>
 
 <div id="toast" class="hidden"></div>
