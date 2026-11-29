@@ -10,8 +10,11 @@
     "@capacitor/core": "^8.6.3",
     "@capacitor/filesystem": "^8.1.6",
     "@capacitor/share": "^8.0.3",
+    "@cortex-js/compute-engine": "^0.173.0",
     "jspdf": "^4.2.1",
-    "mathjax": "^3.2.2"
+    "mathjax": "^3.2.2",
+    "mathlive": "^0.111.4",
+    "pdfjs-dist": "^6.5.438"
   },
   "devDependencies": {
     "@capacitor/cli": "^8.6.3",
