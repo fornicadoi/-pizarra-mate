@@ -43,3 +43,17 @@ export async function set(key, value) {
     } catch { resolve(false); }
   });
 }
+
+export async function del(key) {
+  mem.delete(key);
+  const db = await open();
+  if (!db) return;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(STORE, 'readwrite');
+      tx.objectStore(STORE).delete(key);
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+    } catch { resolve(false); }
+  });
+}
