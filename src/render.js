@@ -1,4 +1,5 @@
 // Dibujo de fondos y elementos. El contexto ya viene transformado a coordenadas de página.
+import { drawElement } from './elements.js';
 
 export const PAGE_W = 2000, PAGE_H = 900, CELL = 50;
 
@@ -194,6 +195,7 @@ export function getImage(src, onload) {
 
 export function drawItem(ctx, it, onImgLoad) {
   if (it.t === 's') return drawStroke(ctx, it);
+  if (it.t === 'e') return drawElement(ctx, it);
   if (it.t === 'i' || it.t === 'f') {
     const im = getImage(it.src, onImgLoad);
     if (im.complete && im.naturalWidth) ctx.drawImage(im, it.x, it.y, it.w, it.h);
