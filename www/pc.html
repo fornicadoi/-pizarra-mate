@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Enviar a Pizarra Mate</title>
+<style>
+  :root { --bg: #0b1019; --card: rgba(255,255,255,.06); --line: rgba(255,255,255,.1); --fg: #e8eef7; --muted: #8b9bb2; --accent: #3b82f6; --ok: #22c55e; --bad: #ef4444; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; min-height: 100%; background: var(--bg); color: var(--fg); font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  body { display: flex; justify-content: center; padding: 40px 18px; overflow-x: hidden; }
+  .bg { position: fixed; inset: 0; pointer-events: none; z-index: -1; }
+  .bg i { position: absolute; border-radius: 50%; }
+  .bg i:nth-child(1) { width: 700px; height: 700px; left: -200px; top: -300px; background: radial-gradient(circle, rgba(59,130,246,.35), transparent 65%); animation: d1 20s ease-in-out infinite alternate; }
+  .bg i:nth-child(2) { width: 760px; height: 760px; right: -260px; bottom: -340px; background: radial-gradient(circle, rgba(124,58,237,.35), transparent 65%); animation: d2 24s ease-in-out infinite alternate; }
+  .bg b { position: absolute; inset: 0; opacity: .05; background-image: linear-gradient(#fff 1px, transparent 1px), linear-gradient(90deg, #fff 1px, transparent 1px); background-size: 40px 40px; }
+  @keyframes d1 { to { transform: translate(160px, 120px); } } @keyframes d2 { to { transform: translate(-160px, -80px); } }
+  main { width: min(720px, 100%); animation: up .6s cubic-bezier(.2,.9,.3,1); }
+  @keyframes up { from { opacity: 0; transform: translateY(16px); } to { opacity: 1; transform: none; } }
+  header { display: flex; align-items: center; gap: 14px; margin-bottom: 22px; }
+  .logo { width: 54px; height: 54px; border-radius: 15px; background: linear-gradient(135deg, #3b82f6, #7c3aed); display: grid; place-items: center; box-shadow: 0 10px 26px rgba(79,70,229,.45); }
+  .logo svg { width: 38px; height: 38px; }
+  h1 { margin: 0; font-size: 24px; letter-spacing: -.3px; background: linear-gradient(90deg, #fff, #a5c8ff); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  header p { margin: 2px 0 0; color: var(--muted); }
+  .pill { margin-left: auto; display: flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 20px; background: var(--card); border: 1px solid var(--line); font-size: 13px; white-space: nowrap; }
+  .pill i { width: 9px; height: 9px; border-radius: 50%; background: #64748b; }
+  .pill.on i { background: var(--ok); box-shadow: 0 0 0 0 rgba(34,197,94,.6); animation: pg 1.6s infinite; }
+  .pill.off i { background: var(--bad); }
+  @keyframes pg { 70% { box-shadow: 0 0 0 8px rgba(34,197,94,0); } }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 22px; box-shadow: 0 20px 50px rgba(0,0,0,.35); backdrop-filter: blur(6px); }
+  .pin h2 { margin: 0 0 6px; font-size: 18px; } .pin p { margin: 0 0 16px; color: var(--muted); }
+  .digits { display: flex; gap: 12px; }
+  .digits input { width: 62px; height: 72px; text-align: center; font-size: 32px; font-weight: 700; border-radius: 14px; border: 1px solid var(--line); background: rgba(255,255,255,.05); color: #fff; outline: none; transition: border-color .15s, transform .15s; }
+  .digits input:focus { border-color: var(--accent); transform: translateY(-2px); }
+  .shake { animation: shake .4s; } @keyframes shake { 20%, 60% { transform: translateX(-8px); } 40%, 80% { transform: translateX(8px); } }
+  .msg { min-height: 22px; margin-top: 12px; color: #fca5a5; font-size: 14px; }
+  .drop { position: relative; border: 2px dashed rgba(148,163,184,.45); border-radius: 16px; padding: 42px 20px; text-align: center; cursor: pointer; transition: border-color .2s, background .2s, transform .2s; }
+  .drop:hover { border-color: var(--accent); background: rgba(59,130,246,.06); }
+  .drop.over { border-color: var(--accent); background: rgba(59,130,246,.12); transform: scale(1.01); }
+  .drop svg { width: 54px; height: 54px; color: #93c5fd; margin-bottom: 8px; transition: transform .3s cubic-bezier(.2,1.4,.3,1); }
+  .drop.over svg { transform: translateY(-6px) scale(1.08); }
+  .drop b { font-size: 18px; display: block; } .drop span { color: var(--muted); }
+  .btn { display: inline-block; margin-top: 14px; padding: 10px 18px; border-radius: 11px; border: 0; color: #fff; font-weight: 600; font-size: 15px; background: linear-gradient(135deg, #3b82f6, #7c3aed); cursor: pointer; box-shadow: 0 8px 20px rgba(79,70,229,.35); }
+  .tips { display: flex; gap: 18px; margin-top: 16px; color: var(--muted); font-size: 13px; flex-wrap: wrap; }
+  .tips kbd { background: rgba(255,255,255,.1); border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 5px; padding: 0 6px; font: 12px ui-monospace, monospace; color: #fff; }
+  ul { list-style: none; margin: 18px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+  li { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 12px; background: rgba(255,255,255,.04); border: 1px solid var(--line); animation: up .35s ease; }
+  li .th { width: 48px; height: 36px; border-radius: 7px; background: #fff center / cover no-repeat; flex: none; display: grid; place-items: center; color: #b91c1c; font-weight: 800; font-size: 12px; }
+  li .nm { flex: 1; min-width: 0; } li .nm div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  li .nm small { color: var(--muted); }
+  li .bar { height: 4px; border-radius: 2px; background: rgba(255,255,255,.1); margin-top: 6px; overflow: hidden; }
+  li .bar i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, #3b82f6, #7c3aed); transition: width .15s; }
+  li .st { width: 26px; height: 26px; flex: none; }
+  li.ok .bar i { background: var(--ok); } li.err .bar i { background: var(--bad); }
+  .check { stroke-dasharray: 30; stroke-dashoffset: 30; animation: dr .4s ease forwards; } @keyframes dr { to { stroke-dashoffset: 0; } }
+  .hidden { display: none !important; }
+  footer { margin-top: 18px; color: #5f6f86; font-size: 12.5px; text-align: center; }
+  a { color: #93c5fd; }
+</style>
+</head>
+<body>
+<div class="bg"><i></i><i></i><b></b></div>
+<main>
+  <header>
+    <div class="logo"><svg viewBox="0 0 40 40"><rect x="5" y="7" width="30" height="26" rx="4" fill="#fff"/><path d="M8 27h24M20 31V10" stroke="#334155" stroke-width="1.6" fill="none"/><path d="M10 11 Q20 42 30 11" stroke="#ef4444" stroke-width="2.6" fill="none" stroke-linecap="round"/></svg></div>
+    <div><h1>Enviar a Pizarra Mate</h1><p>Imágenes y PDF de ejercicios directo a tu teléfono</p></div>
+    <div class="pill" id="pill"><i></i><span id="pill-t">Buscando…</span></div>
+  </header>
+
+  <section class="card pin hidden" id="pin-card">
+    <h2>Escribe el PIN que aparece en tu teléfono</h2>
+    <p>Lo ves en la app, en <b>Conectar con PC</b>. Solo hace falta la primera vez.</p>
+    <div class="digits" id="digits"><input inputmode="numeric" maxlength="1"><input inputmode="numeric" maxlength="1"><input inputmode="numeric" maxlength="1"><input inputmode="numeric" maxlength="1"></div>
+    <div class="msg" id="pin-msg"></div>
+  </section>
+
+  <section class="card hidden" id="send-card">
+    <div class="drop" id="drop">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>
+      <b>Arrastra aquí imágenes o PDF</b>
+      <span>o</span><br>
+      <button class="btn" id="pick">Elegir archivos</button>
+      <input type="file" id="file" multiple accept="image/*,application/pdf" hidden>
+    </div>
+    <div class="tips">
+      <span><kbd>Ctrl</kbd> + <kbd>V</kbd> pega una captura de pantalla</span>
+      <span><kbd>Win</kbd> + <kbd>Shift</kbd> + <kbd>S</kbd> recorta un pedazo de la pantalla</span>
+    </div>
+    <ul id="list"></ul>
+  </section>
+  <footer>La PC y el teléfono deben estar en la misma red Wi-Fi. Mantén la app abierta mientras envías.</footer>
+</main>
+<script>
+const $ = (q) => document.querySelector(q);
+let pin = localStorage.getItem('pizarra-pin') || '';
+
+async function ping(p) {
+  try {
+    const r = await fetch('/ping?pin=' + encodeURIComponent(p), { cache: 'no-store' });
+    return r.status === 200 ? 'ok' : r.status === 401 ? 'pin' : 'err';
+  } catch { return 'off'; }
+}
+function setPill(state, text) { const p = $('#pill'); p.className = 'pill ' + state; $('#pill-t').textContent = text; }
+
+async function boot() {
+  const r = pin ? await ping(pin) : 'pin';
+  if (r === 'ok') showSend();
+  else if (r === 'off') { setPill('off', 'Sin conexión'); setTimeout(boot, 2500); }
+  else showPin();
+}
+function showPin() {
+  setPill('', 'Esperando PIN');
+  $('#pin-card').classList.remove('hidden'); $('#send-card').classList.add('hidden');
+  const ins = [...document.querySelectorAll('#digits input')];
+  ins.forEach(i => i.value = ''); ins[0].focus();
+}
+function showSend() {
+  $('#pin-card').classList.add('hidden'); $('#send-card').classList.remove('hidden');
+  setPill('on', 'Conectado al teléfono');
+}
+const ins = [...document.querySelectorAll('#digits input')];
+ins.forEach((inp, i) => {
+  inp.addEventListener('input', async () => {
+    inp.value = inp.value.replace(/\D/g, '').slice(-1);
+    if (inp.value && i < 3) ins[i + 1].focus();
+    const code = ins.map(x => x.value).join('');
+    if (code.length === 4) {
+      const r = await ping(code);
+      if (r === 'ok') { pin = code; localStorage.setItem('pizarra-pin', pin); $('#pin-msg').textContent = ''; showSend(); }
+      else { $('#pin-msg').textContent = r === 'off' ? 'No encuentro el teléfono. ¿Está la app abierta?' : 'PIN incorrecto. Revisa el número en el teléfono.';
+        $('#digits').classList.remove('shake'); void $('#digits').offsetWidth; $('#digits').classList.add('shake');
+        ins.forEach(x => x.value = ''); ins[0].focus(); }
+    }
+  });
+  inp.addEventListener('keydown', (e) => { if (e.key === 'Backspace' && !inp.value && i > 0) ins[i - 1].focus(); });
+  inp.addEventListener('paste', (e) => { const t = (e.clipboardData.getData('text') || '').replace(/\D/g, '').slice(0, 4); if (t.length === 4) { e.preventDefault(); t.split('').forEach((c, k) => ins[k].value = c); ins[3].dispatchEvent(new Event('input')); } });
+});
+
+// latido de conexión
+setInterval(async () => {
+  if ($('#send-card').classList.contains('hidden')) return;
+  const r = await ping(pin);
+  if (r === 'ok') setPill('on', 'Conectado al teléfono');
+  else if (r === 'pin') showPin();
+  else setPill('off', 'Se perdió la conexión');
+}, 5000);
+
+const fmtSize = (n) => n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB';
+function send(file, name) {
+  name = name || file.name || 'captura.png';
+  const li = document.createElement('li');
+  const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(name);
+  li.innerHTML = `<div class="th">${isPdf ? 'PDF' : ''}</div><div class="nm"><div></div><small>${fmtSize(file.size)}</small><div class="bar"><i></i></div></div><svg class="st" viewBox="0 0 24 24"></svg>`;
+  li.querySelector('.nm div').textContent = name;
+  if (!isPdf) li.querySelector('.th').style.backgroundImage = `url(${URL.createObjectURL(file)})`;
+  $('#list').prepend(li);
+  const xhr = new XMLHttpRequest();
+  xhr.open('POST', '/upload');
+  xhr.setRequestHeader('X-Pin', pin);
+  xhr.setRequestHeader('X-Name', encodeURIComponent(name));
+  xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
+  xhr.upload.onprogress = (e) => { if (e.lengthComputable) li.querySelector('.bar i').style.width = (e.loaded / e.total * 100) + '%'; };
+  xhr.onload = () => {
+    if (xhr.status === 200) {
+      li.classList.add('ok'); li.querySelector('.bar i').style.width = '100%';
+      li.querySelector('small').textContent = fmtSize(file.size) + ' · en la bandeja de la pizarra';
+      li.querySelector('.st').innerHTML = '<circle cx="12" cy="12" r="11" fill="#22c55e"/><path class="check" d="M7 12.5l3.2 3.2L17 9" stroke="#fff" stroke-width="2.4" fill="none" stroke-linecap="round" stroke-linejoin="round"/>';
+    } else fail(xhr.status === 401 ? 'PIN vencido: vuelve a escribirlo' : 'El teléfono rechazó el archivo');
+  };
+  xhr.onerror = () => fail('Sin conexión con el teléfono');
+  function fail(m) {
+    li.classList.add('err'); li.querySelector('small').textContent = m;
+    li.querySelector('.st').innerHTML = '<circle cx="12" cy="12" r="11" fill="#ef4444"/><path d="M8 8l8 8M16 8l-8 8" stroke="#fff" stroke-width="2.4" stroke-linecap="round"/>';
+    if (m.startsWith('PIN')) setTimeout(showPin, 1200);
+  }
+  xhr.send(file);
+}
+function accept(files) {
+  for (const f of files) {
+    if (f.type.startsWith('image/') || f.type === 'application/pdf' || /\.pdf$/i.test(f.name)) send(f);
+  }
+}
+const drop = $('#drop');
+$('#pick').onclick = (e) => { e.stopPropagation(); $('#file').click(); };
+drop.onclick = () => $('#file').click();
+$('#file').onchange = (e) => { accept(e.target.files); e.target.value = ''; };
+['dragenter', 'dragover'].forEach(t => document.addEventListener(t, (e) => { e.preventDefault(); drop.classList.add('over'); }));
+['dragleave', 'drop'].forEach(t => document.addEventListener(t, (e) => { e.preventDefault(); if (t === 'drop' || e.target === document.documentElement) drop.classList.remove('over'); }));
+document.addEventListener('drop', (e) => { drop.classList.remove('over'); accept(e.dataTransfer.files); });
+document.addEventListener('paste', (e) => {
+  if ($('#send-card').classList.contains('hidden')) return;
+  const files = [...(e.clipboardData.files || [])];
+  if (files.length) {
+    e.preventDefault();
+    const d = new Date(), z = (n) => String(n).padStart(2, '0');
+    files.forEach((f, i) => send(f, f.name && f.name !== 'image.png' ? f.name : `captura_${z(d.getHours())}${z(d.getMinutes())}${z(d.getSeconds())}${i ? '_' + i : ''}.png`));
+  }
+});
+boot();
+</script>
+</body>
+</html>
