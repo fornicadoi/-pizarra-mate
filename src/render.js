@@ -154,6 +154,7 @@ export function drawStroke(ctx, it) {
   else {
     ctx.strokeStyle = it.color; ctx.lineWidth = it.w;
     ctx.lineCap = it.hl ? 'butt' : 'round'; ctx.lineJoin = 'round';
+    if (it.dash) ctx.setLineDash([Math.max(9, it.w * 3), Math.max(9, it.w * 3)]);
     ctx.stroke(p);
   }
   ctx.restore();
@@ -166,6 +167,7 @@ export function drawLiveStroke(ctx, pts, style, predicted) {
   if (style.hl) ctx.globalAlpha = 0.38;
   ctx.strokeStyle = style.color; ctx.fillStyle = style.color;
   ctx.lineWidth = style.w; ctx.lineCap = style.hl ? 'butt' : 'round'; ctx.lineJoin = 'round';
+  if (style.dash) ctx.setLineDash([Math.max(9, style.w * 3), Math.max(9, style.w * 3)]);
   if (pts.length === 2) { ctx.beginPath(); ctx.arc(pts[0], pts[1], style.w / 2, 0, Math.PI * 2); ctx.fill(); ctx.restore(); return; }
   ctx.beginPath(); ctx.moveTo(pts[0], pts[1]);
   if (style.k) for (let i = 2; i < pts.length; i += 2) ctx.lineTo(pts[i], pts[i + 1]);
