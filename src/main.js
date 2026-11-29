@@ -1,7 +1,10 @@
 import * as store from './store.js';
 import { initHome, runSplash } from './home.js';
-import { initPcLink } from './pclink.js';
+import { correct, OneEuro, postSmooth } from './inkfilter.js';
+import { openCalibration as runCalibration, closeCalibration, calibrationOpen } from './calibration.js';
+import { initPcLink, openPdfFile } from './pclink.js';
 import { initUpdater } from './updater.js';
+import { initRemote } from './remote.js';
 import { ICONS } from './icons.js';
 import {
   PAGE_W, PAGE_H, BACKGROUNDS, drawPage, drawLiveStroke, drawBgThumb, getImage,
@@ -18,7 +21,7 @@ import { buildPdf, savePdf, fileStamp } from './pdf.js';
 // Estado
 // ============================================================
 const DEFAULTS = {
-  offX: 0, offY: 0, palm: 0, thumbShow: true, smooth: 0.45, thumb: 'eraser', left: false, ghost: true, autohide: true,
+  offX: 0, offY: 0, palm: 0, thumbShow: true, calib: null, penOnly: false, dash: false, smooth: 0.45, thumb: 'eraser', left: false, ghost: true, autohide: true,
   color: '#111827', width: 4, hl: false, shapes: true, eraserSize: 26, eraserMode: 'partial', calibrated: false,
 };
 let settings = { ...DEFAULTS };
@@ -43,6 +46,9 @@ let nbIndex = [];          // [{ id, name, created, updated, pages, thumb }]
 let currentNb = null;
 let saveTimer = 0;
 function markDirty() {
+  closePending();
+  syncDiff();
+  if (REMOTE) return;
   clearTimeout(saveTimer);
   saveTimer = setTimeout(saveNow, 700);
 }
@@ -57,7 +63,7 @@ function makeThumb(d) {
 }
 function saveNow() {
   clearTimeout(saveTimer);
-  if (!doc || !currentNb) return;
+  if (REMOTE || !doc || !currentNb) return;
   store.set('nb:' + currentNb, { pages: doc.pages, cur: doc.cur });
   const e = nbIndex.find(n => n.id === currentNb);
   if (e) { e.updated = Date.now(); e.pages = doc.pages.length; e.thumb = makeThumb(doc); }
@@ -66,6 +72,92 @@ function saveNow() {
 }
 function saveSettings() { store.set('settings', { ...settings }); }
 document.addEventListener('visibilitychange', () => { if (document.hidden) saveNow(); });
+
+// ============================================================
+// Sincronización en vivo teléfono <-> PC
+// ============================================================
+const REMOTE = !!window.PIZARRA_REMOTE;          // esta copia corre en el navegador de la PC
+const clientId = Math.random().toString(36).slice(2, 10);
+let transport = null;                            // { send(op), active() }
+const synced = new Map();                        // pageId -> arreglo de elementos ya enviado
+let syncedMeta = '';
+const metaKey = () => JSON.stringify(doc.pages.map(p => [p.id, p.bg || 'grid', p.unit || 1]));
+function resetSync() {
+  synced.clear();
+  if (doc) { for (const p of doc.pages) synced.set(p.id, p.items); syncedMeta = metaKey(); }
+}
+function syncDiff() {
+  if (!doc || !transport || !transport.active()) return;
+  const mk = metaKey();
+  if (mk !== syncedMeta) {
+    const newPages = doc.pages.filter(p => !synced.has(p.id)).map(p => ({ id: p.id, bg: p.bg, unit: p.unit, items: p.items }));
+    transport.send({ op: 'pages', nb: currentNb, from: clientId, metas: doc.pages.map(p => ({ id: p.id, bg: p.bg, unit: p.unit })), newPages });
+    for (const p of newPages) synced.set(p.id, p.items);
+    syncedMeta = mk;
+  }
+  for (const p of doc.pages) {
+    const prev = synced.get(p.id);
+    if (prev === p.items) continue;
+    const before = new Map((prev || []).map(it => [it.id, it]));
+    const upsert = p.items.filter(it => before.get(it.id) !== it);
+    const now = new Set(p.items.map(it => it.id));
+    const remove = (prev || []).filter(it => !now.has(it.id)).map(it => it.id);
+    transport.send({ op: 'items', nb: currentNb, from: clientId, page: p.id, upsert, remove, order: p.items.map(it => it.id) });
+    synced.set(p.id, p.items);
+  }
+}
+function applyOp(o) {
+  if (!o || o.from === clientId) return;
+  if (o.op === 'open' || o.op === 'close' || o.op === 'openReq') return remoteHooks.onMeta && remoteHooks.onMeta(o);
+  if (!doc || o.nb !== currentNb) return;
+  if (o.op === 'pages') {
+    const byId = new Map(doc.pages.map(p => [p.id, p]));
+    const fresh = new Map((o.newPages || []).map(p => [p.id, p]));
+    const curId = page().id;
+    doc.pages = o.metas.map(m => {
+      const ex = byId.get(m.id) || fresh.get(m.id) || { id: m.id, items: [] };
+      ex.bg = m.bg; ex.unit = m.unit;
+      if (!synced.has(ex.id)) synced.set(ex.id, ex.items);
+      return ex;
+    });
+    const idx = doc.pages.findIndex(p => p.id === curId);
+    doc.cur = idx >= 0 ? idx : Math.min(doc.cur, doc.pages.length - 1);
+    syncedMeta = metaKey();
+    updatePageBadge(); renderStatic(); renderLive(); markDirty();
+    return;
+  }
+  if (o.op === 'items') {
+    const pg = doc.pages.find(p => p.id === o.page); if (!pg) return;
+    const m = new Map(pg.items.map(it => [it.id, it]));
+    for (const it of o.upsert || []) m.set(it.id, it);
+    for (const id of o.remove || []) m.delete(id);
+    pg.items = (o.order || []).map(id => m.get(id)).filter(Boolean);
+    synced.set(pg.id, pg.items);
+    if (pg === page()) {
+      if (selection.length && selection.some(it => !pg.items.includes(it))) clearSelection();
+      renderStatic(); renderLive();
+    }
+    markDirty();
+  }
+}
+const remoteHooks = {};
+const notebookList = () => nbIndex.slice().sort((a, b) => b.updated - a.updated).map(n => ({ id: n.id, name: n.name, thumb: n.thumb, pages: n.pages, updated: n.updated }));
+function docSnapshot(forceOpen = false) {
+  const open = doc && currentNb && (forceOpen || !home.visible());
+  return open
+    ? { nb: currentNb, name: (nbIndex.find(n => n.id === currentNb) || {}).name || 'Pizarra', doc: { pages: doc.pages, cur: doc.cur }, list: notebookList() }
+    : { nb: null, list: notebookList() };
+}
+// En la PC: carga la pizarra que está abierta en el teléfono
+function loadRemoteDoc(st) {
+  doc = st.doc; currentNb = st.nb;
+  if (doc.cur >= doc.pages.length) doc.cur = 0;
+  history.clear(); selection = []; $('#sel-bar').classList.add('hidden');
+  resetSync();
+  setZoom(1); updatePageBadge(); updateUndoButtons();
+  drawStaticNow(); renderLive();
+  document.title = `${st.name} · Pizarra Mate`;
+}
 
 async function loadIndex() {
   nbIndex = (await store.get('nbIndex')) || [];
@@ -116,6 +208,8 @@ async function openNotebook(id, fromEl) {
   if (doc.cur >= doc.pages.length) doc.cur = 0;
   currentNb = id;
   history.clear(); selection = []; $('#sel-bar').classList.add('hidden');
+  resetSync();
+  if (transport && transport.active() && !REMOTE) transport.send({ op: 'open', from: clientId, ...docSnapshot(true) });
   setTool('pen');
   setZoom(1);
   updatePageBadge(); updateUndoButtons();
@@ -141,8 +235,10 @@ async function openNotebook(id, fromEl) {
   } else home.hide();
 }
 function goHome() {
+  if (REMOTE) { remoteHooks.choose && remoteHooks.choose(); return; }
   saveNow();
   closePopovers(); clearSelection();
+  if (transport && transport.active()) transport.send({ op: 'close', from: clientId, nb: null, list: notebookList() });
   home.show(true);
 }
 
@@ -154,22 +250,54 @@ function hist() {
   if (!history.has(id)) history.set(id, { u: [], r: [] });
   return history.get(id);
 }
+let pending = null; // acción en curso: { page, before }
 function snapshot() {
   const h = hist();
-  h.u.push(page().items.slice());
+  pending = { page: page().id, before: page().items.slice() };
+  h.u.push(pending);
   if (h.u.length > 80) h.u.shift();
   h.r.length = 0;
   updateUndoButtons();
 }
-function dropSnapshot() { hist().u.pop(); updateUndoButtons(); }
+function dropSnapshot() { hist().u.pop(); pending = null; updateUndoButtons(); }
+function closePending() {
+  if (pending && doc && pending.page === page().id && !pending.after) pending.after = page().items;
+  pending = null;
+}
+// Aplica a los elementos actuales solo el cambio from -> to (sin tocar lo que hizo otra pantalla)
+function applyDelta(current, from, to) {
+  const F = new Map(from.map(it => [it.id, it])), T = new Map(to.map(it => [it.id, it]));
+  const out = [];
+  for (const it of current) {
+    if (F.has(it.id) && !T.has(it.id)) continue;                  // lo quitó la acción
+    if (F.has(it.id) && T.has(it.id) && F.get(it.id) !== T.get(it.id)) { out.push(T.get(it.id)); continue; } // lo cambió
+    out.push(it);
+  }
+  const have = new Set(out.map(it => it.id));
+  to.forEach((it, i) => {                                         // lo que la acción añadió, en su posición
+    if (have.has(it.id) || F.has(it.id)) return;
+    let pos = 0;
+    for (let j = i - 1; j >= 0; j--) { const k = out.findIndex(x => x.id === to[j].id); if (k >= 0) { pos = k + 1; break; } }
+    out.splice(pos, 0, it); have.add(it.id);
+  });
+  return out;
+}
 function undo() {
+  closePending();
   const h = hist(); if (!h.u.length) return;
-  h.r.push(page().items); page().items = h.u.pop();
+  const e = h.u.pop();
+  const after = e.after || page().items;
+  page().items = applyDelta(page().items, after, e.before);
+  e.after = after;
+  h.r.push(e);
   clearSelection(); afterChange();
 }
 function redo() {
+  closePending();
   const h = hist(); if (!h.r.length) return;
-  h.u.push(page().items); page().items = h.r.pop();
+  const e = h.r.pop();
+  page().items = applyDelta(page().items, e.before, e.after);
+  h.u.push(e);
   clearSelection(); afterChange();
 }
 function updateUndoButtons() {
@@ -370,22 +498,35 @@ function setSelection(items) {
 }
 
 // ============================================================
-// Entrada: lápiz, palma, gestos
+// Entrada: lápiz, palma, dedos y gestos
 // ============================================================
-const pointers = new Map(); // id -> { x, y, palm, ignored }
+const pointers = new Map(); // id -> { x, y, kind: 'pen'|'finger'|'palm', ignored, t, last, big }
 let cur = null;             // acción en curso
-let mode = 'idle';          // idle | action | pinch | blocked
-let pinch = null;
+let mode = 'idle';          // idle | action | pinch | pan | blocked
+let pinch = null, pan = null;
 let lastContact = '—';
 
 function contactSize(e) { return Math.max(e.width || 0, e.height || 0); }
-function isPalm(e) {
-  return settings.palm > 0 && e.pointerType !== 'mouse' && contactSize(e) > settings.palm;
+function classify(e) {
+  if (e.pointerType === 'mouse' || e.pointerType === 'pen') return 'pen';
+  const sz = contactSize(e), c = settings.calib;
+  if (settings.palm > 0 && sz > settings.palm) return 'palm';
+  if (settings.penOnly && c && c.finger > 0 && c.penMax > 0 && sz > c.penMax) return 'finger';
+  return 'pen';
 }
 function effectiveTool() {
   if (thumbHeld) return settings.thumb;
   return tool;
 }
+// Corrección de la muestra: desfase por zonas + ondulación de la pantalla + ajuste fino manual
+function corrPt(e, x, y) {
+  if (e.pointerType === 'mouse' || !settings.calib) return [x + settings.offX, y + settings.offY];
+  const [cx, cy] = correct(settings.calib, x, y, window.innerWidth, window.innerHeight);
+  return [cx + settings.offX, cy + settings.offY];
+}
+function smoothFactor() { return Math.max(0, settings.smooth) / 0.45; }
+function inkSigma() { const c = settings.calib; return (c ? c.sigma : 1.5) * smoothFactor(); }
+function inkCutoff() { const c = settings.calib; return (c ? c.minCutoff : 2) / Math.max(0.35, smoothFactor()); }
 
 cvL.addEventListener('pointerdown', onDown);
 cvL.addEventListener('pointermove', onMove);
@@ -394,61 +535,88 @@ cvL.addEventListener('pointercancel', onUp);
 cvL.addEventListener('lostpointercapture', (e) => { if (pointers.has(e.pointerId)) onUp(e); });
 document.addEventListener('contextmenu', (e) => e.preventDefault());
 
+// Limpia toques "fantasma" (un pointerup que Android nunca envió) para que nada quede bloqueado
+function purgeStale(now) {
+  for (const [id, q] of pointers) {
+    const busy = (cur && cur.id === id) || (pinch && pinch.ids.includes(id)) || (pan && pan.id === id);
+    if (!busy && now - q.last > 2000) pointers.delete(id);
+    if (busy && now - q.last > 5000) { pointers.delete(id); if (cur && cur.id === id) endAction(); if (pinch && pinch.ids.includes(id)) pinch = null; if (pan && pan.id === id) pan = null; }
+  }
+  if (mode === 'action' && (!cur || !pointers.has(cur.id))) { if (cur) endAction(); mode = 'idle'; }
+  if (mode !== 'idle' && mode !== 'action' && ![...pointers.values()].some(q => q.kind !== 'palm' && !q.ignored)) mode = 'idle';
+}
+
 function onDown(e) {
-  if (e.pointerType === 'mouse' && e.button !== 0) return;
+  if (e.pointerType === 'mouse' && e.button !== 0) { if (e.button === 1 || e.button === 2) startMousePan(e); return; }
   e.preventDefault();
   try { cvL.setPointerCapture(e.pointerId); } catch {}
+  const now = performance.now();
+  purgeStale(now);
   const size = contactSize(e);
   lastContact = size ? size.toFixed(1) + ' px' : 'no informado';
   const live = $('#set-palm-live'); if (live) live.textContent = lastContact;
-  const p = { x: e.clientX, y: e.clientY, palm: isPalm(e), ignored: false, t: performance.now() };
+  const p = { x: e.clientX, y: e.clientY, kind: classify(e), ignored: false, t: now, last: now, big: 0 };
   pointers.set(e.pointerId, p);
-  if (p.palm) return;
+  if (p.kind === 'palm') return;
   if (closePopovers()) { p.ignored = true; return; }
 
   if (mode === 'idle') {
-    startAction(e);
+    if (p.kind === 'finger') startPan(e.pointerId); else startAction(e);
+  } else if (mode === 'pan') {
+    if (p.kind === 'finger') { const first = pan.id; pan = null; startPinch(first, e.pointerId); }
+    else { pan = null; startAction(e); } // el lápiz manda
   } else if (mode === 'action') {
-    // ¿Segundo dedo justo después del primero? => gesto de zoom/desplazamiento
-    const quick = performance.now() - cur.t0 < 260 && cur.travel < 28;
-    if (quick && cur.kind !== 'sel-move' && cur.kind !== 'sel-scale') {
-      const first = cur.id;
-      cancelAction();
-      startPinch(first, e.pointerId);
-    } else p.ignored = true; // bloqueado: el lápiz manda
+    // ¿Dos dedos casi a la vez? => zoom. Ventana corta para no confundir la palma con un gesto.
+    const first = pointers.get(cur.id);
+    const quick = now - cur.t0 < 150 && cur.travel < 14 && cur.kind !== 'sel-move' && cur.kind !== 'sel-scale';
+    const fingers = !settings.penOnly || (first && first.kind === 'finger' && p.kind === 'finger');
+    if (quick && fingers && Math.hypot(p.x - first.x, p.y - first.y) > 40) {
+      const id = cur.id; cancelAction(); startPinch(id, e.pointerId);
+    } else p.ignored = true;
   } else p.ignored = true;
 }
 
 function onMove(e) {
   const p = pointers.get(e.pointerId);
-  if (!p) return;
-  if (!p.palm && !p.ignored && isPalm(e)) {
-    // el toque creció: era la palma
-    p.palm = true;
-    if (mode === 'action' && cur.id === e.pointerId) { cancelAction(); mode = 'blocked'; }
-    if (mode === 'pinch' && pinch.ids.includes(e.pointerId)) { pinch = null; mode = 'blocked'; }
-    return;
+  if (!p) { if (mousePan) moveMousePan(e); return; }
+  p.last = performance.now();
+  if (p.kind === 'palm' || p.ignored) return;
+  // ¿El contacto creció de verdad? (dos muestras seguidas por encima) => era la palma
+  if (settings.palm > 0 && e.pointerType === 'touch') {
+    p.big = contactSize(e) > settings.palm ? p.big + 1 : 0;
+    if (p.big >= 2) {
+      p.kind = 'palm';
+      if (mode === 'action' && cur && cur.id === e.pointerId) {
+        const solid = cur.kind === 'draw' && performance.now() - cur.t0 > 180 && cur.travel > 25;
+        if (solid) endAction(); else cancelAction();
+        mode = 'blocked';
+      }
+      if (mode === 'pinch' && pinch && pinch.ids.includes(e.pointerId)) { pinch = null; mode = 'blocked'; }
+      if (mode === 'pan' && pan && pan.id === e.pointerId) { pan = null; mode = 'blocked'; }
+      return;
+    }
   }
-  if (p.palm || p.ignored) return;
-  if (mode === 'pinch' && pinch.ids.includes(e.pointerId)) {
-    p.x = e.clientX; p.y = e.clientY;
-    updatePinch();
-    return;
-  }
-  if (mode === 'action' && cur.id === e.pointerId) {
+  p.x = e.clientX; p.y = e.clientY;
+  if (mode === 'pinch' && pinch && pinch.ids.includes(e.pointerId)) { updatePinch(); return; }
+  if (mode === 'pan' && pan && pan.id === e.pointerId) { updatePan(); return; }
+  if (mode === 'action' && cur && cur.id === e.pointerId) {
     const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [];
     const list = evs.length ? evs : [e];
-    for (const ev of list) moveAction(ev.clientX + settings.offX, ev.clientY + settings.offY);
-    if (cur && cur.kind === 'draw' && e.getPredictedEvents) {
-      const pr = e.getPredictedEvents().slice(0, 2);
+    for (const ev of list) {
+      const [x, y] = corrPt(e, ev.clientX, ev.clientY);
+      moveAction(x, y, ev.timeStamp || performance.now());
+    }
+    if (cur && cur.kind === 'draw' && e.getPredictedEvents && !cur.shape) {
+      const pr = e.getPredictedEvents().slice(0, 1);
       cur.pred = [];
-      for (const ev of pr) { const w = toWorld(ev.clientX + settings.offX, ev.clientY + settings.offY); cur.pred.push(w[0], w[1]); }
+      for (const ev of pr) { const [x, y] = corrPt(e, ev.clientX, ev.clientY); const w = toWorld(x, y); cur.pred.push(w[0], w[1]); }
     }
     renderLive();
   }
 }
 
 function onUp(e) {
+  if (mousePan && e.pointerType === 'mouse') { mousePan = null; return; }
   const p = pointers.get(e.pointerId);
   pointers.delete(e.pointerId);
   if (!p) return;
@@ -456,15 +624,17 @@ function onUp(e) {
     if (e.type === 'pointercancel' && cur.kind !== 'draw') cancelAction(); else endAction();
   } else if (mode === 'pinch' && pinch && pinch.ids.includes(e.pointerId)) {
     pinch = null; mode = 'blocked';
+  } else if (mode === 'pan' && pan && pan.id === e.pointerId) {
+    pan = null; mode = 'idle';
   }
-  const active = [...pointers.values()].some(q => !q.palm && !q.ignored);
+  const active = [...pointers.values()].some(q => q.kind !== 'palm' && !q.ignored);
   if (!active && mode !== 'action') mode = 'idle';
-  if (!pointers.size) mode = mode === 'action' ? mode : 'idle';
 }
 
-// ---------- Pinza (2 dedos) ----------
+// ---------- Pinza (2 dedos) y arrastre con 1 dedo ----------
 function startPinch(a, b) {
   const pa = pointers.get(a), pb = pointers.get(b);
+  if (!pa || !pb) { mode = 'idle'; return; }
   mode = 'pinch';
   const mx = (pa.x + pb.x) / 2, my = (pa.y + pb.y) / 2;
   pinch = { ids: [a, b], d0: Math.hypot(pa.x - pb.x, pa.y - pb.y) || 1, z0: view.z, w: toWorld(mx, my) };
@@ -480,27 +650,48 @@ function updatePinch() {
   clampView(); updateZoomUI();
   renderStatic(); renderLive();
 }
+function startPan(id) {
+  const p = pointers.get(id);
+  mode = 'pan';
+  pan = { id, x0: p.x, y0: p.y, ox: view.ox, oy: view.oy };
+}
+function updatePan() {
+  const p = pointers.get(pan.id); if (!p) return;
+  view.ox = pan.ox + (p.x - pan.x0); view.oy = pan.oy + (p.y - pan.y0);
+  clampView(); renderStatic(); renderLive();
+}
+// En la PC: botón central o derecho del ratón arrastra la hoja
+let mousePan = null;
+function startMousePan(e) { e.preventDefault(); mousePan = { x0: e.clientX, y0: e.clientY, ox: view.ox, oy: view.oy }; }
+function moveMousePan(e) {
+  view.ox = mousePan.ox + (e.clientX - mousePan.x0); view.oy = mousePan.oy + (e.clientY - mousePan.y0);
+  clampView(); renderStatic(); renderLive();
+}
+window.addEventListener('pointerup', (e) => { if (mousePan && e.pointerType === 'mouse') mousePan = null; });
 
 // ---------- Acciones de un solo puntero ----------
 function startAction(e) {
-  const sx = e.clientX + settings.offX, sy = e.clientY + settings.offY;
+  const [sx, sy] = corrPt(e, e.clientX, e.clientY);
   const t = effectiveTool();
   mode = 'action';
   cur = { id: e.pointerId, t0: performance.now(), travel: 0, sx, sy, sx0: sx, sy0: sy };
-  if (t === 'pen') startDraw(sx, sy);
+  if (t === 'pen') startDraw(sx, sy, e.timeStamp || performance.now());
   else if (t === 'eraser') startErase(sx, sy);
   else if (t === 'laser') { cur.kind = 'laser'; laserTrail.push({ x: sx, y: sy, t: performance.now(), gap: true }); }
   else if (t === 'select') startSelect(sx, sy);
-  if (settings.autohide && (cur.kind === 'draw' || cur.kind === 'erase' || cur.kind === 'laser')) document.body.classList.add('drawing');
+  if (settings.autohide && (cur.kind === 'draw' || cur.kind === 'erase' || cur.kind === 'laser')) {
+    // se oculta solo si el trazo dura un poco (los guiones rápidos no hacen parpadear la barra)
+    cur.hideTimer = setTimeout(() => { if (cur) document.body.classList.add('drawing'); }, 160);
+  }
   renderLive();
 }
 
-function moveAction(sx, sy) {
+function moveAction(sx, sy, t) {
   if (!cur) return;
   cur.travel = Math.max(cur.travel, Math.hypot(sx - cur.sx0, sy - cur.sy0));
   const psx = cur.sx, psy = cur.sy;
   cur.sx = sx; cur.sy = sy;
-  if (cur.kind === 'draw') moveDraw(sx, sy);
+  if (cur.kind === 'draw') moveDraw(sx, sy, t);
   else if (cur.kind === 'erase') moveErase(psx, psy, sx, sy);
   else if (cur.kind === 'laser') laserTrail.push({ x: sx, y: sy, t: performance.now() });
   else if (cur.kind && cur.kind.startsWith('sel')) moveSelect(sx, sy);
@@ -511,7 +702,7 @@ function endAction() {
   if (cur.kind === 'draw') endDraw();
   else if (cur.kind === 'erase') endErase();
   else if (cur.kind && cur.kind.startsWith('sel')) endSelect();
-  clearTimeout(cur.holdTimer);
+  clearTimeout(cur.holdTimer); clearTimeout(cur.hideTimer);
   cur = null; mode = 'idle';
   document.body.classList.remove('drawing');
   renderLive();
@@ -519,9 +710,9 @@ function endAction() {
 
 function cancelAction() {
   if (!cur) return;
-  clearTimeout(cur.holdTimer);
+  clearTimeout(cur.holdTimer); clearTimeout(cur.hideTimer);
   if (cur.kind === 'erase' || cur.kind === 'sel-move' || cur.kind === 'sel-scale') {
-    if (cur.snap) { page().items = hist().u.pop(); updateUndoButtons(); renderStatic(); }
+    if (cur.snap) { const e = hist().u.pop(); pending = null; if (e) page().items = e.before; updateUndoButtons(); renderStatic(); }
   }
   cur = null; mode = 'idle';
   document.body.classList.remove('drawing');
@@ -529,23 +720,25 @@ function cancelAction() {
 }
 
 // ---------- Lápiz ----------
-function startDraw(sx, sy) {
+function startDraw(sx, sy, t) {
   cur.kind = 'draw';
-  cur.style = { color: settings.color, w: settings.hl ? Math.max(14, settings.width * 4) : settings.width, hl: settings.hl };
-  cur.sm = { x: sx, y: sy };
-  cur.last = { x: sx, y: sy };
-  const [wx, wy] = toWorld(sx, sy);
-  cur.pts = [wx, wy];
+  cur.style = { color: settings.color, w: settings.hl ? Math.max(14, settings.width * 4) : settings.width, hl: settings.hl, dash: settings.dash && !settings.hl };
+  cur.f = new OneEuro(inkCutoff(), settings.calib ? settings.calib.beta : 0.03);
+  cur.raw = [sx, sy];               // corregido, sin filtrar (para el suavizado final sin retraso)
+  const [fx, fy] = cur.f.filter(sx, sy, t);
+  cur.last = { x: fx, y: fy };
+  const [wx, wy] = toWorld(fx, fy);
+  cur.pts = [wx, wy];               // lo que se ve mientras escribes
   cur.pred = null;
   armHold(sx, sy);
 }
-function moveDraw(sx, sy) {
+function moveDraw(sx, sy, t) {
   if (cur.shape) return;
-  const a = 1 - settings.smooth;
-  cur.sm.x += a * (sx - cur.sm.x); cur.sm.y += a * (sy - cur.sm.y);
-  if (Math.hypot(cur.sm.x - cur.last.x, cur.sm.y - cur.last.y) < 0.7) return;
-  cur.last = { x: cur.sm.x, y: cur.sm.y };
-  const [wx, wy] = toWorld(cur.sm.x, cur.sm.y);
+  cur.raw.push(sx, sy);
+  const [fx, fy] = cur.f.filter(sx, sy, t);
+  if (Math.hypot(fx - cur.last.x, fy - cur.last.y) < 0.5) return;
+  cur.last = { x: fx, y: fy };
+  const [wx, wy] = toWorld(fx, fy);
   cur.pts.push(wx, wy);
   if (Math.hypot(sx - cur.holdX, sy - cur.holdY) > 5) armHold(sx, sy);
 }
@@ -568,17 +761,24 @@ function endDraw() {
   let pts, k = 0;
   if (cur.shape) { pts = cur.shape.pts; k = 1; }
   else {
-    pts = cur.pts;
-    const [wx, wy] = toWorld(cur.sx, cur.sy);
-    const lx = pts[pts.length - 2], ly = pts[pts.length - 1];
-    if (Math.hypot(wx - lx, wy - ly) * view.s > 0.6) pts.push(wx, wy);
+    // versión final: suavizado sin retraso sobre las muestras corregidas (quita la ondulación)
+    const sm = postSmooth(cur.raw, inkSigma());
+    pts = [];
+    let lx = Infinity, ly = Infinity;
+    for (let i = 0; i < sm.length; i += 2) {
+      const last = i === sm.length - 2;
+      if (!last && Math.hypot(sm[i] - lx, sm[i + 1] - ly) < 0.6) continue;
+      lx = sm[i]; ly = sm[i + 1];
+      const [wx, wy] = toWorld(lx, ly); pts.push(wx, wy);
+    }
+    if (pts.length === 4 && Math.hypot(pts[2] - pts[0], pts[3] - pts[1]) * view.s < 0.8) pts = pts.slice(0, 2);
   }
   const it = { t: 's', id: uid(), color: cur.style.color, w: cur.style.w, pts: roundPts(pts) };
   if (cur.style.hl) it.hl = 1;
+  if (cur.style.dash) it.dash = 1;
   if (k) it.k = 1;
   snapshot();
   page().items = page().items.concat([it]);
-  // dibuja el trazo en la capa fija sin esperar
   afterChange();
 }
 
@@ -833,7 +1033,7 @@ function syncPopovers() {
   }
   [...cols.children].forEach(b => b.classList.toggle('on', b.dataset.color === settings.color));
   $('#pen-width').value = settings.width; $('#pen-width-val').textContent = settings.width;
-  $('#pen-hl').checked = settings.hl; $('#pen-shapes').checked = settings.shapes;
+  $('#pen-hl').checked = settings.hl; $('#pen-shapes').checked = settings.shapes; $('#pen-dash').checked = settings.dash;
   $('#nudge-val').textContent = `${fmt(settings.offX)}, ${fmt(settings.offY)}`;
   // borrador
   $('#eraser-size').value = settings.eraserSize; $('#eraser-size-val').textContent = settings.eraserSize;
@@ -875,6 +1075,7 @@ $('#pop-pen').addEventListener('click', (e) => {
 $('#pen-width').addEventListener('input', (e) => { settings.width = +e.target.value; $('#pen-width-val').textContent = settings.width; saveSettings(); });
 $('#pen-hl').addEventListener('change', (e) => { settings.hl = e.target.checked; saveSettings(); });
 $('#pen-shapes').addEventListener('change', (e) => { settings.shapes = e.target.checked; saveSettings(); });
+$('#pen-dash').addEventListener('change', (e) => { settings.dash = e.target.checked; saveSettings(); });
 $('#eraser-size').addEventListener('input', (e) => { settings.eraserSize = +e.target.value; $('#eraser-size-val').textContent = settings.eraserSize; saveSettings(); });
 $$('input[name="emode"]').forEach(r => r.addEventListener('change', () => { settings.eraserMode = r.value; saveSettings(); }));
 
@@ -1263,8 +1464,23 @@ async function pasteImage() {
   }
 }
 document.addEventListener('paste', (e) => {
-  const f = [...(e.clipboardData?.files || [])].find(f => f.type.startsWith('image/'));
+  if (!doc || home.visible() || (e.target && e.target.closest && e.target.closest('input, textarea, math-field'))) return;
+  const items = [...(e.clipboardData?.items || [])];
+  const it = items.find(i => i.kind === 'file' && i.type.startsWith('image/'));
+  const f = it ? it.getAsFile() : [...(e.clipboardData?.files || [])].find(f => f.type.startsWith('image/'));
   if (f) { e.preventDefault(); insertImageBlob(f); }
+});
+document.addEventListener('dragover', (e) => { if (doc && !home.visible()) { e.preventDefault(); document.body.classList.add('dropping'); } });
+document.addEventListener('dragleave', (e) => { if (e.target === document.documentElement || e.clientX <= 0 || e.clientY <= 0) document.body.classList.remove('dropping'); });
+document.addEventListener('drop', async (e) => {
+  document.body.classList.remove('dropping');
+  if (!doc || home.visible()) return;
+  e.preventDefault();
+  const files = [...(e.dataTransfer?.files || [])];
+  for (const f of files) {
+    if (f.type.startsWith('image/')) await insertImageBlob(f, e.clientX, e.clientY);
+    else if (f.type === 'application/pdf' || /\.pdf$/i.test(f.name)) { openPdfFile(f, f.name); break; }
+  }
 });
 function blobToImage(blob) {
   return new Promise((res, rej) => {
@@ -1284,13 +1500,13 @@ function imageToDataUrl(im, sx = 0, sy = 0, sw = im.naturalWidth, sh = im.natura
   if (!url.startsWith('data:image/webp')) url = c.toDataURL('image/png');
   return { url, w: c.width, h: c.height };
 }
-async function insertImageBlob(blob) {
+async function insertImageBlob(blob, atX, atY) {
   try {
     const im = await blobToImage(blob);
     const { url, w, h } = imageToDataUrl(im);
     const [vw, vh] = visibleWorldSize();
     const k = Math.min(vw * 0.6 / w, vh * 0.6 / h);
-    const [cx, cy] = viewCenterWorld();
+    const [cx, cy] = atX !== undefined ? toWorld(atX, atY) : viewCenterWorld();
     const it = { t: 'i', id: uid(), src: url, x: cx - w * k / 2, y: cy - h * k / 2, w: w * k, h: h * k };
     snapshot();
     page().items = page().items.concat([it]);
@@ -1407,6 +1623,9 @@ function openSettings() {
   $('#set-thumbshow').checked = settings.thumbShow;
   $('#set-left').checked = settings.left;
   $('#set-ghost').checked = settings.ghost;
+  const canPenOnly = !!(settings.calib && settings.calib.finger > 0);
+  $('#set-penonly').checked = settings.penOnly && canPenOnly; $('#set-penonly').disabled = !canPenOnly;
+  $('#set-penonly-hint').textContent = canPenOnly ? '' : 'Disponible cuando la calibración logra distinguir tu dedo del lápiz (paso 4).';
   $('#set-hide').checked = settings.autohide;
   openDlg('#dlg-settings');
 }
@@ -1415,6 +1634,7 @@ $('#set-smooth').addEventListener('input', (e) => { settings.smooth = +e.target.
 $('#set-thumb').addEventListener('change', (e) => { settings.thumb = e.target.value; updateThumbIcon(); saveSettings(); });
 $('#set-thumbshow').addEventListener('change', (e) => { settings.thumbShow = e.target.checked; thumb.classList.toggle('hidden', !settings.thumbShow); saveSettings(); });
 $('#set-left').addEventListener('change', (e) => { settings.left = e.target.checked; applyHand(); saveSettings(); });
+$('#set-penonly').addEventListener('change', (e) => { settings.penOnly = e.target.checked; saveSettings(); });
 $('#set-ghost').addEventListener('change', (e) => { settings.ghost = e.target.checked; saveSettings(); });
 $('#set-hide').addEventListener('change', (e) => { settings.autohide = e.target.checked; document.body.classList.toggle('autohide', settings.autohide); saveSettings(); });
 function applyHand() {
@@ -1424,132 +1644,26 @@ function applyHand() {
 }
 
 // ============================================================
-// Calibración
+// Calibración (módulo aparte)
 // ============================================================
-const calib = { on: false, idx: 0, targets: [], samples: [], results: [], active: null, test: [], phase: 'aim' };
-const cvC = $('#calib-cv');
-function calibTargets() {
-  const W = window.innerWidth, H = window.innerHeight;
-  return [[0.14, 0.2], [0.86, 0.2], [0.5, 0.5], [0.14, 0.8], [0.86, 0.8]].map(([a, b]) => [W * a, H * b]);
-}
 function openCalibration(first = false) {
   closePopovers();
-  calib.on = true; calib.idx = 0; calib.results = []; calib.phase = 'aim'; calib.test = []; calib.first = first;
-  calib.targets = calibTargets();
-  $('#calib').classList.remove('hidden');
-  $('#calib-actions').classList.add('hidden');
-  cvC.width = window.innerWidth * dpr; cvC.height = window.innerHeight * dpr;
-  calibMsg();
-  drawCalib();
-}
-function calibMsg() {
-  const m = $('#calib-msg');
-  if (calib.phase === 'aim') {
-    m.innerHTML = `<span class="big">${calib.first ? 'Calibremos tu lápiz' : 'Calibración del lápiz'} · punto ${calib.idx + 1} de 5</span>
-      Toca el <b>centro de la cruz roja</b> con el lápiz, <b>inclinado como cuando escribes</b>, y levántalo.`;
-  }
-}
-function drawCalib() {
-  const c = cvC.getContext('2d');
-  c.setTransform(dpr, 0, 0, dpr, 0, 0);
-  c.clearRect(0, 0, cvC.width, cvC.height);
-  calib.targets.forEach(([x, y], i) => {
-    const activeT = calib.phase === 'aim' && i === calib.idx;
-    const done = i < calib.idx || calib.phase !== 'aim';
-    c.strokeStyle = activeT ? '#dc2626' : done ? '#16a34a' : '#cbd5e1';
-    c.lineWidth = activeT ? 2 : 1.5;
-    c.beginPath();
-    c.arc(x, y, activeT ? 22 : 14, 0, Math.PI * 2);
-    c.moveTo(x - 34, y); c.lineTo(x + 34, y); c.moveTo(x, y - 34); c.lineTo(x, y + 34);
-    c.stroke();
-    if (activeT) { c.fillStyle = '#dc2626'; c.beginPath(); c.arc(x, y, 2, 0, Math.PI * 2); c.fill(); }
+  runCalibration({
+    first,
+    onSave: (r) => {
+      if (!r) { if (first) { settings.calibrated = true; saveSettings(); } return; }
+      settings.calib = r.calib; settings.palm = r.palm; settings.penOnly = r.penOnly;
+      settings.offX = 0; settings.offY = 0; settings.calibrated = true;
+      saveSettings(); toast('Calibración guardada');
+    },
   });
-  // marcas de toques medidos
-  for (const r of calib.results) {
-    c.fillStyle = 'rgba(37,99,235,.8)';
-    c.beginPath(); c.arc(r.mx, r.my, 3.5, 0, Math.PI * 2); c.fill();
-  }
-  // trazos de prueba con el desfase nuevo
-  if (calib.phase === 'test') {
-    c.strokeStyle = '#111827'; c.lineWidth = 2.5; c.lineCap = 'round'; c.lineJoin = 'round';
-    for (const s of calib.test) {
-      c.beginPath(); s.forEach(([x, y], i) => i ? c.lineTo(x, y) : c.moveTo(x, y)); c.stroke();
-    }
-  }
 }
-const median = (arr) => { const a = arr.slice().sort((x, y) => x - y); const n = a.length; return n ? (n % 2 ? a[(n - 1) / 2] : (a[n / 2 - 1] + a[n / 2]) / 2) : 0; };
-cvC.addEventListener('pointerdown', (e) => {
-  if (calib.active !== null) return;
-  e.preventDefault();
-  try { cvC.setPointerCapture(e.pointerId); } catch {}
-  calib.active = e.pointerId;
-  calib.samples = [{ x: e.clientX, y: e.clientY, s: contactSize(e) }];
-  $('#calib-live').textContent = `Contacto: ${(e.width || 0).toFixed(1)} × ${(e.height || 0).toFixed(1)} px`;
-  if (calib.phase === 'test') calib.test.push([[e.clientX + calib.dx, e.clientY + calib.dy]]);
-});
-cvC.addEventListener('pointermove', (e) => {
-  if (calib.active !== e.pointerId) return;
-  calib.samples.push({ x: e.clientX, y: e.clientY, s: contactSize(e) });
-  $('#calib-live').textContent = `Contacto: ${(e.width || 0).toFixed(1)} × ${(e.height || 0).toFixed(1)} px`;
-  if (calib.phase === 'test') { calib.test[calib.test.length - 1].push([e.clientX + calib.dx, e.clientY + calib.dy]); drawCalib(); }
-});
-const calibUp = (e) => {
-  if (calib.active !== e.pointerId) return;
-  calib.active = null;
-  if (calib.phase !== 'aim') return;
-  const smp = calib.samples;
-  const use = smp.slice(Math.floor(smp.length * 0.3)); // ignora el aterrizaje
-  const mx = median(use.map(s => s.x)), my = median(use.map(s => s.y)), size = median(smp.map(s => s.s));
-  const [tx, ty] = calib.targets[calib.idx];
-  if (Math.hypot(tx - mx, ty - my) > 90) {
-    $('#calib-msg').innerHTML = `<span class="big">Muy lejos de la cruz</span>Vuelve a tocar el centro de la cruz roja (punto ${calib.idx + 1} de 5).`;
-    return;
-  }
-  calib.results.push({ dx: tx - mx, dy: ty - my, size, mx, my });
-  calib.idx++;
-  if (calib.idx < 5) { calibMsg(); drawCalib(); return; }
-  finishCalibration();
-};
-cvC.addEventListener('pointerup', calibUp);
-cvC.addEventListener('pointercancel', calibUp);
-
-function finishCalibration() {
-  const R = calib.results;
-  const dx = R.reduce((a, r) => a + r.dx, 0) / R.length, dy = R.reduce((a, r) => a + r.dy, 0) / R.length;
-  const spread = Math.max(...R.map(r => Math.hypot(r.dx - dx, r.dy - dy)));
-  const tip = Math.max(...R.map(r => r.size));
-  const reports = tip > 1.5;
-  const palm = reports ? Math.round(Math.max(tip * 1.8, tip + 12)) : 0;
-  calib.dx = dx; calib.dy = dy; calib.palm = palm;
-  calib.phase = 'test';
-  const dirY = Math.abs(dy) < 0.5 ? '' : dy < 0 ? ' (tu lápiz marcaba más abajo)' : ' (marcaba más arriba)';
-  $('#calib-msg').innerHTML = `<span class="big">Listo</span>
-    Corrección: <b>X ${dx >= 0 ? '+' : ''}${dx.toFixed(1)} px</b>, <b>Y ${dy >= 0 ? '+' : ''}${dy.toFixed(1)} px</b>${dirY}.<br>
-    Variación entre puntos: ${spread.toFixed(1)} px${spread > 6 ? ' — <b>bastante</b>; intenta mantener la misma inclinación' : ''}.<br>
-    ${reports ? `Tamaño de la punta: ${tip.toFixed(1)} px → rechazo de palma a partir de <b>${palm} px</b>.`
-              : 'Tu pantalla no informa el tamaño del toque: el rechazo de palma usará solo el bloqueo de segundo toque.'}<br>
-    <span style="color:#6b7280">Prueba: traza sobre las cruces para comprobarlo.</span>`;
-  $('#calib-actions').classList.remove('hidden');
-  drawCalib();
-}
-$('#calib-save').addEventListener('click', () => {
-  settings.offX = Math.round(calib.dx * 10) / 10; settings.offY = Math.round(calib.dy * 10) / 10;
-  settings.palm = calib.palm; settings.calibrated = true;
-  saveSettings(); closeCalibration(); toast('Calibración guardada');
-});
-$('#calib-redo').addEventListener('click', () => openCalibration(calib.first));
-$('#calib-cancel').addEventListener('click', closeCalibration);
-$('#calib-close').addEventListener('click', () => {
-  if (calib.first) { settings.calibrated = true; saveSettings(); }
-  closeCalibration();
-});
-function closeCalibration() { calib.on = false; $('#calib').classList.add('hidden'); }
 
 // ============================================================
 // Botón "atrás" de Android (enviado por la app nativa)
 // ============================================================
 window.addEventListener('pizarraBack', () => {
-  if (!$('#calib').classList.contains('hidden')) return closeCalibration();
+  if (calibrationOpen()) return closeCalibration();
   const dlg = $$('.dlg').find(d => !d.classList.contains('hidden'));
   if (dlg) { const c = dlg.querySelector('[data-cancel],[data-close]'); if (c) c.click(); else dlg.classList.add('hidden'); hideMathKeyboard(); return; }
   if (closePopovers()) return;
@@ -1565,10 +1679,18 @@ document.addEventListener('keydown', (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo(); }
   else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') { e.preventDefault(); redo(); }
   else if ((e.key === 'Delete' || e.key === 'Backspace') && selection.length) $('[data-sel="delete"]').click();
+  else if (!e.ctrlKey && !e.metaKey && !e.altKey && doc && !home.visible()) {
+    const k = e.key.toLowerCase();
+    const map = { p: 'pen', b: 'pen', e: 'eraser', l: 'laser', s: 'select', v: 'select' };
+    if (map[k]) setTool(map[k]);
+    else if (k === 'arrowright' || k === 'pagedown') { if (doc.cur < doc.pages.length - 1) goPage(doc.cur + 1); }
+    else if (k === 'arrowleft' || k === 'pageup') { if (doc.cur > 0) goPage(doc.cur - 1); }
+  }
 });
 cvL.addEventListener('wheel', (e) => {
   e.preventDefault();
-  if (e.ctrlKey || Math.abs(e.deltaY) > 0 && !e.shiftKey) setZoom(view.z * (e.deltaY < 0 ? 1.15 : 1 / 1.15), e.clientX, e.clientY);
+  if (e.ctrlKey || e.metaKey) setZoom(view.z * Math.exp(-e.deltaY * 0.0022), e.clientX, e.clientY);
+  else { view.ox -= e.shiftKey ? e.deltaY : e.deltaX; view.oy -= e.shiftKey ? 0 : e.deltaY; clampView(); }
   renderStatic(); renderLive();
 }, { passive: false });
 
@@ -1576,6 +1698,7 @@ cvL.addEventListener('wheel', (e) => {
 // Inicio
 // ============================================================
 let home = null;
+const homeStub = { visible: () => false, show() {}, hide() {}, render() {}, setPcStatus() {}, setVersion() {}, setUpdate() {} };
 async function init() {
   try {
     const native = window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform();
@@ -1584,19 +1707,39 @@ async function init() {
   const splash = runSplash();
   const s = await store.get('settings');
   if (s) settings = { ...DEFAULTS, ...s };
-  await loadIndex();
   setupToolbar(); updateThumbIcon();
   thumb.classList.toggle('hidden', !settings.thumbShow);
   document.body.classList.toggle('autohide', settings.autohide);
+  if (REMOTE) {
+    document.body.classList.add('remote');
+    settings.left = false; settings.thumbShow = false;
+    home = homeStub;
+    applyHand(); resize();
+    window.addEventListener('resize', resize);
+    initPcLink(appApi);
+    await splash;
+    initRemote(appApi);
+    setTimeout(() => { loadMathKit().catch(() => {}); }, 3000);
+    return;
+  }
+  await loadIndex();
   home = initHome(notebooksApi);
   applyHand();
   resize();
   window.addEventListener('resize', resize);
   initPcLink(appApi);
   initUpdater(appApi);
+  remoteHooks.onMeta = (o) => {
+    // la PC pide abrir una pizarra
+    if (o.op === 'openReq' && o.nb) {
+      if (o.nb === currentNb && !home.visible()) transport && transport.send({ op: 'open', from: clientId, ...docSnapshot() });
+      else openNotebook(o.nb);
+    }
+  };
   await splash;
   home.show(false);
-  if (!settings.calibrated) setTimeout(() => openCalibration(true), 900);
+  // la calibración de precisión es nueva: se ofrece una vez aunque ya calibraras antes
+  if (!settings.calib) setTimeout(() => openCalibration(true), 900);
   // precarga el editor de ecuaciones cuando el teléfono esté libre
   setTimeout(() => { loadMathKit().catch(() => {}); }, 4000);
 }
@@ -1605,6 +1748,9 @@ const appApi = {
   get home() { return home; },
   toast, insertImageBlob, saveNow: () => saveNow(),
   isBoardOpen: () => !!doc && !home.visible(),
+  applyOp: (o) => applyOp(o), snapshot: () => docSnapshot(), resetSync: () => resetSync(),
+  setTransport: (t) => { transport = t; }, loadRemoteDoc: (st) => loadRemoteDoc(st), remoteHooks,
+  openNotebook: (id) => openNotebook(id), get currentNb() { return currentNb; },
   addPagesWithImages: (urls) => addPagesWithImages(urls),
 };
 function addPagesWithImages(list) {

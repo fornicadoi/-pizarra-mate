@@ -56,6 +56,7 @@
   <div class="row">
     <label class="chk"><input type="checkbox" id="pen-hl"> Resaltador</label>
     <label class="chk"><input type="checkbox" id="pen-shapes"> Formas automáticas</label>
+    <label class="chk"><input type="checkbox" id="pen-dash"> Punteado</label>
   </div>
   <div class="row fine">
     <label>Ajuste fino de la mira</label>
@@ -191,12 +192,14 @@
       <span id="set-palm-val"></span>
     </div>
     <div class="hint">Toques más grandes que esto se ignoran (palma). 0 = desactivado. Último toque medido: <b id="set-palm-live">—</b></div>
-    <div class="row"><label>Suavizado del trazo</label><input type="range" id="set-smooth" min="0" max="0.85" step="0.05"><span id="set-smooth-val"></span></div>
+    <div class="row"><label>Suavizado del trazo (lo ajusta la calibración; 45% = recomendado)</label><input type="range" id="set-smooth" min="0" max="0.85" step="0.05"><span id="set-smooth-val"></span></div>
     <div class="row"><label class="chk"><input type="checkbox" id="set-thumbshow"> Mostrar botón del pulgar</label></div>
     <div class="row"><label>Botón del pulgar</label>
       <select id="set-thumb"><option value="eraser">Borrador</option><option value="laser">Puntero láser</option></select>
     </div>
     <div class="row"><label class="chk"><input type="checkbox" id="set-left"> Soy zurdo (barra a la derecha)</label></div>
+    <div class="row"><label class="chk"><input type="checkbox" id="set-penonly"> Solo el lápiz dibuja (un dedo mueve la hoja)</label></div>
+    <div class="hint" id="set-penonly-hint"></div>
     <div class="row"><label class="chk"><input type="checkbox" id="set-ghost"> Mostrar mira donde cae el trazo</label></div>
     <div class="row"><label class="chk"><input type="checkbox" id="set-hide"> Ocultar la barra mientras escribo</label></div>
     <div class="dlg-actions"><span class="spacer"></span><button data-close class="primary">Listo</button></div>
@@ -204,17 +207,7 @@
 </div>
 
 <!-- Calibración -->
-<div id="calib" class="hidden">
-  <canvas id="calib-cv"></canvas>
-  <div id="calib-msg"></div>
-  <div id="calib-live"></div>
-  <div id="calib-actions" class="hidden">
-    <button id="calib-redo">Repetir</button>
-    <button id="calib-cancel">Cancelar</button>
-    <button id="calib-save" class="primary">Guardar</button>
-  </div>
-  <button id="calib-close" aria-label="Cerrar">✕</button>
-</div>
+<div id="calib" class="hidden"></div>
 
 <!-- Inicio -->
 <div id="home" class="hidden">

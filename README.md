@@ -21,6 +21,22 @@ Hecha para **Xiaomi Redmi Note 13 Pro** con lápiz capacitivo universal (JEDOUBA
 - **Conectar con PC**: activa la opción en el inicio, abre en el navegador de la PC la dirección que muestra la app, escribe el PIN y arrastra imágenes o PDF (o pega capturas con Ctrl+V). Llegan a la **bandeja**; los PDF se pueden añadir como páginas.
 - **Actualizaciones**: al abrir, la app revisa si hay versión nueva en GitHub y la instala con un toque (requiere que el repositorio sea público).
 
+## Precisión del lápiz
+
+La calibración (Inicio → Calibrar lápiz) tiene 5 pasos: puntería en 9 zonas, líneas diagonales guiadas,
+guiones rápidos, dedo y resultado. Con eso la app:
+- corrige el desfase de la punta **por zonas** de la pantalla;
+- mide y corrige la **ondulación** que producen los electrodos de la pantalla en las diagonales;
+- ajusta un filtro de suavizado que no retrasa el trazo;
+- aprende el tamaño de la punta y de tus dedos: si los distingue, **solo el lápiz dibuja** (un dedo mueve la hoja, dos hacen zoom) y la palma se ignora.
+
+## Pizarra en la PC
+
+Activa **Conectar con PC** en el teléfono y abre en el navegador de la PC la dirección que aparece (misma red Wi-Fi).
+Tendrás la pizarra completa, sincronizada en vivo con el teléfono: dibujar con el ratón, pegar imágenes con Ctrl+V,
+arrastrar imágenes o PDF, fórmulas, gráficas y elementos. Atajos: P lápiz, E borrador, L láser, S seleccionar,
+← → páginas, Ctrl+Z / Ctrl+Y, Ctrl+rueda zoom, rueda para desplazar.
+
 ## Uso rápido
 
 | Qué | Cómo |
