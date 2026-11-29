@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="theme-color" content="#1b1f24">
+<title>Pizarra Mate</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="right-handed">
+
+<div id="board">
+  <canvas id="cv-static"></canvas>
+  <canvas id="cv-live"></canvas>
+</div>
+
+<div id="hud">
+  <button id="btn-zoom" data-act="zoom" aria-label="Zoom"><span>1×</span></button>
+  <button id="page-badge" data-pop="pages" aria-label="Páginas">1/1</button>
+</div>
+
+<!-- Barra lateral -->
+<nav id="toolbar">
+  <button data-tool="pen" class="tool active" title="Lápiz" aria-label="Lápiz"></button>
+  <button data-tool="eraser" class="tool" title="Borrador" aria-label="Borrador"></button>
+  <button data-tool="laser" class="tool" title="Puntero láser" aria-label="Puntero láser"></button>
+  <button data-tool="select" class="tool" title="Seleccionar" aria-label="Seleccionar"></button>
+  <hr>
+  <button data-act="undo" title="Deshacer" aria-label="Deshacer"></button>
+  <button data-act="redo" title="Rehacer" aria-label="Rehacer"></button>
+  <hr>
+  <button data-pop="insert" title="Insertar" aria-label="Insertar"></button>
+  <button data-pop="bg" title="Fondo" aria-label="Fondo"></button>
+  <button data-pop="menu" title="Menú" aria-label="Menú"></button>
+</nav>
+
+<!-- Botón modificador del pulgar -->
+<button id="thumb" aria-label="Mantén presionado para borrar"></button>
+
+<!-- Selección -->
+<div id="sel-bar" class="hidden">
+  <button data-sel="delete">Borrar</button>
+  <button data-sel="dup">Duplicar</button>
+  <button data-sel="crop" class="only-image">Recortar</button>
+  <button data-sel="front">Al frente</button>
+</div>
+
+<!-- Popovers -->
+<div id="pop-pen" class="pop hidden">
+  <div class="row colors"></div>
+  <div class="row">
+    <label>Grosor</label>
+    <input type="range" id="pen-width" min="1.5" max="20" step="0.5">
+    <span id="pen-width-val"></span>
+  </div>
+  <div class="row">
+    <label class="chk"><input type="checkbox" id="pen-hl"> Resaltador</label>
+    <label class="chk"><input type="checkbox" id="pen-shapes"> Formas automáticas</label>
+  </div>
+  <div class="row fine">
+    <label>Ajuste fino de la mira</label>
+    <div class="dpad">
+      <button data-nudge="0,-1" aria-label="Arriba">▲</button>
+      <button data-nudge="-1,0" aria-label="Izquierda">◀</button>
+      <span id="nudge-val">0, 0</span>
+      <button data-nudge="1,0" aria-label="Derecha">▶</button>
+      <button data-nudge="0,1" aria-label="Abajo">▼</button>
+    </div>
+  </div>
+</div>
+
+<div id="pop-eraser" class="pop hidden">
+  <div class="row">
+    <label>Tamaño</label>
+    <input type="range" id="eraser-size" min="6" max="80" step="1">
+    <span id="eraser-size-val"></span>
+  </div>
+  <div class="row">
+    <label class="chk"><input type="radio" name="emode" value="partial"> Parcial</label>
+    <label class="chk"><input type="radio" name="emode" value="stroke"> Trazo completo</label>
+  </div>
+</div>
+
+<div id="pop-insert" class="pop hidden">
+  <button class="item" data-ins="formula"><b>∑</b> Fórmula</button>
+  <button class="item" data-ins="graph"><b>ƒ</b> Gráfica de función</button>
+  <button class="item" data-ins="image"><b>▣</b> Imagen de la galería</button>
+  <button class="item" data-ins="paste"><b>⎘</b> Pegar imagen copiada</button>
+</div>
+
+<div id="pop-bg" class="pop hidden">
+  <div class="bg-grid"></div>
+  <div class="row" id="unit-row">
+    <label>Valor de cada cuadro</label>
+    <select id="axis-unit">
+      <option value="0.25">0,25</option><option value="0.5">0,5</option><option value="1">1</option>
+      <option value="2">2</option><option value="5">5</option><option value="10">10</option>
+      <option value="100">100</option>
+    </select>
+  </div>
+</div>
+
+<div id="pop-pages" class="pop hidden">
+  <div class="row center">
+    <button data-pg="prev" class="big">◀</button>
+    <span id="pg-label">1 / 1</span>
+    <button data-pg="next" class="big">▶</button>
+  </div>
+  <button class="item" data-pg="new">＋ Página nueva</button>
+  <button class="item" data-pg="dup">⧉ Duplicar página</button>
+  <button class="item" data-pg="clear">⌫ Limpiar esta página</button>
+  <button class="item danger" data-pg="delete">✕ Eliminar esta página</button>
+</div>
+
+<div id="pop-menu" class="pop hidden">
+  <button class="item" data-menu="calibrate">◎ Calibrar lápiz</button>
+  <button class="item" data-menu="settings">⚙ Ajustes</button>
+  <button class="item" data-menu="pdf">⇩ Exportar PDF</button>
+  <button class="item danger" data-menu="reset">✕ Nueva pizarra (borra todo)</button>
+</div>
+
+<!-- Diálogos -->
+<div id="dlg-formula" class="dlg hidden">
+  <div class="dlg-box">
+    <h3>Fórmula</h3>
+    <div class="formula-wrap">
+      <div class="palette"></div>
+      <div class="formula-main">
+        <textarea id="tex" rows="2" spellcheck="false" autocapitalize="off" autocomplete="off" placeholder="\frac{-b \pm \sqrt{b^2-4ac}}{2a}"></textarea>
+        <div id="tex-preview"></div>
+      </div>
+    </div>
+    <div class="dlg-actions">
+      <select id="tex-size">
+        <option value="0.7">Pequeña</option><option value="1" selected>Normal</option>
+        <option value="1.5">Grande</option><option value="2.2">Muy grande</option>
+      </select>
+      <span class="spacer"></span>
+      <button data-close>Cancelar</button>
+      <button id="tex-ok" class="primary">Insertar</button>
+    </div>
+  </div>
+</div>
+
+<div id="dlg-graph" class="dlg hidden">
+  <div class="dlg-box">
+    <h3>Graficar función</h3>
+    <div class="row"><label>y =</label><input id="fx" type="text" spellcheck="false" autocapitalize="off" autocomplete="off" placeholder="x^2 - 2x - 3"></div>
+    <div class="hint">Puedes usar: + − * / ^, paréntesis, sen cos tan raiz abs ln log exp, pi, e. Ejemplos: <code>2x+1</code>, <code>sen(x)</code>, <code>1/(x-2)</code>, <code>raiz(x+4)</code></div>
+    <div class="row">
+      <label>Desde x =</label><input id="fx-from" type="text" inputmode="decimal" placeholder="(todo)">
+      <label>hasta</label><input id="fx-to" type="text" inputmode="decimal" placeholder="(todo)">
+    </div>
+    <div id="fx-err" class="err"></div>
+    <div class="dlg-actions">
+      <span class="note">Se dibuja sobre el plano cartesiano de la página.</span>
+      <span class="spacer"></span>
+      <button data-close>Cancelar</button>
+      <button id="fx-ok" class="primary">Graficar</button>
+    </div>
+  </div>
+</div>
+
+<div id="dlg-crop" class="dlg hidden">
+  <div class="dlg-box wide">
+    <h3>Recortar imagen</h3>
+    <div id="crop-area"><canvas id="crop-cv"></canvas></div>
+    <div class="dlg-actions">
+      <span class="note">Arrastra los bordes del recuadro.</span>
+      <span class="spacer"></span>
+      <button data-close>Cancelar</button>
+      <button id="crop-ok" class="primary">Recortar</button>
+    </div>
+  </div>
+</div>
+
+<div id="dlg-settings" class="dlg hidden">
+  <div class="dlg-box">
+    <h3>Ajustes</h3>
+    <div class="row"><label>Rechazo de palma: tamaño máximo de la punta</label></div>
+    <div class="row">
+      <input type="range" id="set-palm" min="0" max="80" step="1">
+      <span id="set-palm-val"></span>
+    </div>
+    <div class="hint">Toques más grandes que esto se ignoran (palma). 0 = desactivado. Último toque medido: <b id="set-palm-live">—</b></div>
+    <div class="row"><label>Suavizado del trazo</label><input type="range" id="set-smooth" min="0" max="0.85" step="0.05"><span id="set-smooth-val"></span></div>
+    <div class="row"><label class="chk"><input type="checkbox" id="set-thumbshow"> Mostrar botón del pulgar</label></div>
+    <div class="row"><label>Botón del pulgar</label>
+      <select id="set-thumb"><option value="eraser">Borrador</option><option value="laser">Puntero láser</option></select>
+    </div>
+    <div class="row"><label class="chk"><input type="checkbox" id="set-left"> Soy zurdo (barra a la derecha)</label></div>
+    <div class="row"><label class="chk"><input type="checkbox" id="set-ghost"> Mostrar mira donde cae el trazo</label></div>
+    <div class="row"><label class="chk"><input type="checkbox" id="set-hide"> Ocultar la barra mientras escribo</label></div>
+    <div class="dlg-actions"><span class="spacer"></span><button data-close class="primary">Listo</button></div>
+  </div>
+</div>
+
+<!-- Calibración -->
+<div id="calib" class="hidden">
+  <canvas id="calib-cv"></canvas>
+  <div id="calib-msg"></div>
+  <div id="calib-live"></div>
+  <div id="calib-actions" class="hidden">
+    <button id="calib-redo">Repetir</button>
+    <button id="calib-cancel">Cancelar</button>
+    <button id="calib-save" class="primary">Guardar</button>
+  </div>
+  <button id="calib-close" aria-label="Cerrar">✕</button>
+</div>
+
+<div id="toast" class="hidden"></div>
+<input type="file" id="file-img" accept="image/*" hidden>
+
+<script src="app.js"></script>
+</body>
+</html>

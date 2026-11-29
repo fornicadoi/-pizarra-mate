@@ -1,0 +1,8 @@
+{
+  "appId": "com.tutoria.pizarramate",
+  "appName": "Pizarra Mate",
+  "webDir": "www",
+  "android": {
+    "backgroundColor": "#16191d"
+  }
+}

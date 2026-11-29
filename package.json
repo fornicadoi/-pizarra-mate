@@ -1,0 +1,21 @@
+{
+  "name": "pizarra-mate",
+  "version": "1.0.0",
+  "scripts": {
+    "build": "node build.mjs",
+    "cap:sync": "npm run build && npx cap sync android"
+  },
+  "dependencies": {
+    "@capacitor/android": "^8.6.3",
+    "@capacitor/core": "^8.6.3",
+    "@capacitor/filesystem": "^8.1.6",
+    "@capacitor/share": "^8.0.3",
+    "jspdf": "^4.2.1",
+    "mathjax": "^3.2.2"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^8.6.3",
+    "esbuild": "^0.28.2"
+  },
+  "private": true
+}
