@@ -3,8 +3,22 @@ import { Capacitor, registerPlugin } from '@capacitor/core';
 import * as store from './store.js';
 import { ICONS } from './icons.js';
 
-const PcLink = registerPlugin('PcLink');
-const native = Capacitor.isNativePlatform();
+// Simulación del teléfono solo para pruebas automáticas (?simphone): imita el plugin nativo.
+const SIM = typeof location !== 'undefined' && location.search.includes('simphone');
+function simPlugin() {
+  const base = 'http://127.0.0.1:8642', L = {};
+  let es = null;
+  const ensure = () => { if (es) return; es = new EventSource(base + '/sim/phone-events'); es.onmessage = (m) => { const { type, payload } = JSON.parse(m.data); (L[type] || []).forEach(cb => cb(payload)); }; };
+  const st = { running: true, url: base, pin: '4831', ip: '127.0.0.1', port: 8642, lastPing: 0 };
+  return {
+    start: async () => { ensure(); return st; }, stop: async () => st, status: async () => st, remove: async () => ({}),
+    broadcast: async ({ data }) => { await fetch(base + '/sim/broadcast', { method: 'POST', body: data }); },
+    reply: async ({ rid, data }) => { await fetch(base + '/sim/reply?rid=' + rid, { method: 'POST', body: data }); },
+    addListener: async (n, cb) => { ensure(); (L[n] = L[n] || []).push(cb); return { remove() {} }; },
+  };
+}
+const PcLink = SIM ? simPlugin() : registerPlugin('PcLink');
+const native = Capacitor.isNativePlatform() || SIM;
 const $ = (q) => document.querySelector(q);
 const esc = (s) => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
@@ -105,6 +119,9 @@ async function useEntry(entry) {
   closeDialogs();
   app.insertImageBlob(blob);
 }
+
+// PDF soltado o pegado directamente (por ejemplo en la PC)
+export function openPdfFile(blob, name) { return openPdfPicker({ name: name || 'documento.pdf' }, blob); }
 
 // ---------- Selector de páginas de PDF ----------
 async function openPdfPicker(entry, blob) {
@@ -212,7 +229,8 @@ function renderPc() {
       <div class="pc-step"><em>1</em><div><small>En la PC, abre en el navegador</small><div class="pc-url">${esc(state.url)}</div></div></div>
       <div class="pc-step"><em>2</em><div><small>Escribe este PIN</small><div class="pc-pin">${state.pin.split('').map((c, i) => `<span style="animation-delay:${i * 70}ms">${c}</span>`).join('')}</div></div></div>
     </div>
-    <div class="pc-status ${connected ? 'on' : ''}"><i></i>${connected ? 'PC conectada: arrastra archivos en la página' : 'Esperando a la PC…'}</div>`;
+    <div class="pc-status ${connected ? 'on' : ''}"><i></i>${connected ? 'PC conectada: lo que hagas en una pantalla aparece en la otra' : 'Esperando a la PC…'}</div>
+    <div class="hint" style="margin-top:6px">En la PC tendrás la pizarra completa: dibujar con el ratón, pegar imágenes con Ctrl+V, arrastrar imágenes o PDF, fórmulas y elementos. ¿Solo quieres mandar archivos a la bandeja? Usa <b>${esc(state.url)}/enviar</b></div>`;
 }
 async function setRunning(on) {
   if (!native) { renderPc(); return; }
@@ -255,6 +273,21 @@ export async function initPcLink(appApi) {
   window.addEventListener('open-pc', openPc);
   window.addEventListener('open-inbox', openInbox);
   if (native) {
+    let clients = 0;
+    app.setTransport({
+      active: () => state.running && clients > 0,
+      send: (o) => { PcLink.broadcast({ data: JSON.stringify(o) }).catch(() => {}); },
+    });
+    PcLink.addListener('clients', (e) => {
+      const had = clients; clients = e.n || 0;
+      if (!had && clients) { app.resetSync(); connected = true; renderPc(); updateHomeStatus(); app.toast('La PC abrió la pizarra'); }
+      if (had && !clients) { connected = false; renderPc(); updateHomeStatus(); }
+    });
+    PcLink.addListener('stateRequest', (e) => {
+      app.resetSync();
+      PcLink.reply({ rid: e.rid, data: JSON.stringify(app.snapshot()) }).catch(() => {});
+    });
+    PcLink.addListener('op', (e) => { try { app.applyOp(JSON.parse(e.data)); } catch {} });
     PcLink.addListener('received', onNativeReceived);
     PcLink.addListener('pc', () => { connected = true; renderPc(); updateHomeStatus(); app.toast('PC conectada'); });
     if (await store.get('pcOn')) await setRunning(true);

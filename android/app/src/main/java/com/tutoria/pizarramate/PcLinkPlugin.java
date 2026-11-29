@@ -26,8 +26,14 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Servidor HTTP mínimo dentro del teléfono para recibir imágenes y PDF desde la PC
@@ -42,6 +48,44 @@ public class PcLinkPlugin extends Plugin {
     private String pin;
     private int port;
     private volatile long lastPing = 0;
+    /** Clientes conectados en vivo (Server-Sent Events) */
+    private final List<OutputStream> sse = new CopyOnWriteArrayList<>();
+    private final ConcurrentHashMap<String, CountDownLatch> waits = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, String> replies = new ConcurrentHashMap<>();
+
+    @PluginMethod
+    public void broadcast(PluginCall call) {
+        String data = call.getString("data", "");
+        byte[] msg = ("data: " + data + "\n\n").getBytes(StandardCharsets.UTF_8);
+        for (OutputStream o : sse) {
+            try {
+                synchronized (o) { o.write(msg); o.flush(); }
+            } catch (IOException e) {
+                dropClient(o);
+            }
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void reply(PluginCall call) {
+        String rid = call.getString("rid", "");
+        replies.put(rid, call.getString("data", "{}"));
+        CountDownLatch l = waits.remove(rid);
+        if (l != null) l.countDown();
+        call.resolve();
+    }
+
+    private void dropClient(OutputStream o) {
+        if (sse.remove(o)) notifyClients();
+        try { o.close(); } catch (IOException ignored) { }
+    }
+
+    private void notifyClients() {
+        JSObject ev = new JSObject();
+        ev.put("n", sse.size());
+        notifyListeners("clients", ev);
+    }
 
     @PluginMethod
     public void start(PluginCall call) {
@@ -107,6 +151,7 @@ public class PcLinkPlugin extends Plugin {
         } catch (IOException ignored) {
         }
         server = null;
+        for (OutputStream o : sse) dropClient(o);
         if (pool != null) pool.shutdownNow();
         pool = null;
     }
@@ -121,6 +166,7 @@ public class PcLinkPlugin extends Plugin {
         r.put("pin", running ? pin : "");
         r.put("url", (running && ip != null) ? "http://" + ip + ":" + port : "");
         r.put("lastPing", lastPing);
+        r.put("clients", sse.size());
         return r;
     }
 
@@ -212,9 +258,73 @@ public class PcLinkPlugin extends Plugin {
                 if (ci > 0) headers.put(h.substring(0, ci).trim().toLowerCase(Locale.US), h.substring(ci + 1).trim());
             }
 
-            if ("GET".equals(method) && ("/".equals(path) || "/index.html".equals(path))) {
-                byte[] page = readAsset("public/pc.html");
-                respond(out, 200, "text/html; charset=utf-8", page);
+            // ---- API de la pizarra en vivo (PC) ----
+            if (path.startsWith("/api/")) {
+                Map<String, String> q = query(qs);
+                String pinGiven = q.containsKey("pin") ? q.get("pin") : headers.get("x-pin");
+                if (!pinOk(pinGiven)) {
+                    respond(out, 401, "application/json", "{\"ok\":false}".getBytes(StandardCharsets.UTF_8));
+                    return;
+                }
+                lastPing = System.currentTimeMillis();
+                if ("GET".equals(method) && "/api/state".equals(path)) {
+                    String rid = UUID.randomUUID().toString();
+                    CountDownLatch latch = new CountDownLatch(1);
+                    waits.put(rid, latch);
+                    JSObject ev = new JSObject();
+                    ev.put("rid", rid);
+                    notifyListeners("stateRequest", ev);
+                    latch.await(20, TimeUnit.SECONDS);
+                    waits.remove(rid);
+                    String data = replies.remove(rid);
+                    if (data == null) data = "{\"error\":\"El teléfono no respondió\"}";
+                    respond(out, 200, "application/json; charset=utf-8", data.getBytes(StandardCharsets.UTF_8));
+                    return;
+                }
+                if ("GET".equals(method) && "/api/events".equals(path)) {
+                    String head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\n"
+                        + "Cache-Control: no-store\r\nConnection: keep-alive\r\nX-Accel-Buffering: no\r\n\r\n";
+                    synchronized (out) { out.write(head.getBytes(StandardCharsets.UTF_8)); out.write(": hola\n\n".getBytes(StandardCharsets.UTF_8)); out.flush(); }
+                    s.setSoTimeout(0);
+                    sse.add(out);
+                    notifyClients();
+                    // latido cada 15 s; si falla, el cliente se fue
+                    try {
+                        while (server != null && !server.isClosed() && sse.contains(out)) {
+                            Thread.sleep(15000);
+                            synchronized (out) { out.write(": ping\n\n".getBytes(StandardCharsets.UTF_8)); out.flush(); }
+                        }
+                    } catch (Exception ignored) {
+                    } finally {
+                        dropClient(out);
+                    }
+                    return;
+                }
+                if ("POST".equals(method) && "/api/op".equals(path)) {
+                    long len;
+                    try { len = Long.parseLong(headers.getOrDefault("content-length", "-1")); } catch (NumberFormatException e) { len = -1; }
+                    if (len <= 0 || len > MAX_UPLOAD) {
+                        respond(out, 413, "application/json", "{\"ok\":false}".getBytes(StandardCharsets.UTF_8));
+                        return;
+                    }
+                    byte[] body = new byte[(int) len];
+                    int off = 0;
+                    while (off < len) {
+                        int n = in.read(body, off, (int) len - off);
+                        if (n < 0) throw new IOException("Conexión cortada");
+                        off += n;
+                    }
+                    JSObject ev = new JSObject();
+                    ev.put("data", new String(body, StandardCharsets.UTF_8));
+                    notifyListeners("op", ev);
+                    respond(out, 200, "application/json", "{\"ok\":true}".getBytes(StandardCharsets.UTF_8));
+                    return;
+                }
+                respond(out, 404, "application/json", "{\"ok\":false}".getBytes(StandardCharsets.UTF_8));
+                return;
+            }
+            if ("GET".equals(method) && "/enviar".equals(path)) {
+                respond(out, 200, "text/html; charset=utf-8", readAsset("public/pc.html"));
                 return;
             }
             if ("GET".equals(method) && "/ping".equals(path)) {
@@ -276,9 +386,46 @@ public class PcLinkPlugin extends Plugin {
                 respond(out, 200, "application/json", "{\"ok\":true}".getBytes(StandardCharsets.UTF_8));
                 return;
             }
+            if ("GET".equals(method)) {
+                serveStatic(out, path);
+                return;
+            }
             respond(out, 404, "text/plain", "No encontrado".getBytes(StandardCharsets.UTF_8));
         } catch (Exception ignored) {
         }
+    }
+
+    /** Sirve la app web a la PC desde los recursos del APK. */
+    private void serveStatic(OutputStream out, String path) throws IOException {
+        if (path.equals("/") || path.isEmpty()) path = "/index.html";
+        if (path.contains("..")) {
+            respond(out, 404, "text/plain", "No".getBytes(StandardCharsets.UTF_8));
+            return;
+        }
+        byte[] body;
+        try {
+            body = readAsset("public" + path);
+        } catch (IOException e) {
+            respond(out, 404, "text/plain", "No encontrado".getBytes(StandardCharsets.UTF_8));
+            return;
+        }
+        if (path.equals("/index.html")) {
+            String html = new String(body, StandardCharsets.UTF_8)
+                .replace("<script src=\"app.js\"></script>", "<script>window.PIZARRA_REMOTE=1</script><script src=\"app.js\"></script>");
+            body = html.getBytes(StandardCharsets.UTF_8);
+        }
+        String p = path.toLowerCase(Locale.US);
+        String type = p.endsWith(".html") ? "text/html; charset=utf-8"
+            : (p.endsWith(".js") || p.endsWith(".mjs")) ? "application/javascript; charset=utf-8"
+            : p.endsWith(".css") ? "text/css; charset=utf-8"
+            : p.endsWith(".woff2") ? "font/woff2" : p.endsWith(".woff") ? "font/woff" : p.endsWith(".ttf") ? "font/ttf"
+            : p.endsWith(".json") ? "application/json" : p.endsWith(".png") ? "image/png" : p.endsWith(".svg") ? "image/svg+xml"
+            : "application/octet-stream";
+        String head = "HTTP/1.1 200 OK\r\nContent-Type: " + type + "\r\nContent-Length: " + body.length
+            + "\r\nCache-Control: " + (p.startsWith("/vendor/") ? "max-age=86400" : "no-cache") + "\r\nConnection: close\r\n\r\n";
+        out.write(head.getBytes(StandardCharsets.UTF_8));
+        out.write(body);
+        out.flush();
     }
 
     private boolean pinOk(String p) {

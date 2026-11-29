@@ -3,7 +3,7 @@ import { ICONS } from './icons.js';
 
 const $ = (q, r = document) => r.querySelector(q);
 let logoN = 0;
-const logo = () => { const id = 'lg' + (logoN++); return `<svg viewBox="0 0 120 120" aria-hidden="true">
+export const logo = () => { const id = 'lg' + (logoN++); return `<svg viewBox="0 0 120 120" aria-hidden="true">
   <defs><linearGradient id="${id}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#3b82f6"/><stop offset="1" stop-color="#7c3aed"/></linearGradient></defs>
   <rect class="l-bg" x="4" y="4" width="112" height="112" rx="28" fill="url(#${id})"/>
   <rect class="l-board" x="20" y="26" width="80" height="68" rx="9" fill="#fff"/>
