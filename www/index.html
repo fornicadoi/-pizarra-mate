@@ -15,6 +15,7 @@
 </div>
 
 <div id="hud">
+  <button id="btn-present" data-act="present" aria-label="Modo presentación" title="Modo presentación"></button>
   <button id="btn-fit" data-act="fit" aria-label="Ver todo" title="Ver todo lo escrito">⤢</button>
   <button id="btn-zoom" data-act="zoom" aria-label="Zoom"><span>1×</span></button>
   <button id="page-badge" data-pop="pages" aria-label="Páginas">1/1</button>
@@ -25,15 +26,18 @@
   <button data-tool="pen" class="tool active" title="Lápiz" aria-label="Lápiz"></button>
   <button data-tool="eraser" class="tool" title="Borrador" aria-label="Borrador"></button>
   <button data-tool="laser" class="tool" title="Puntero láser" aria-label="Puntero láser"></button>
-  <button data-tool="select" class="tool" title="Seleccionar" aria-label="Seleccionar"></button>
+  <button data-tool="select" class="tool" title="Seleccionar (lazo)" aria-label="Seleccionar"></button>
+  <button data-tool="text" class="tool" title="Texto" aria-label="Texto"></button>
+  <button data-pop="geo" title="Geometría" aria-label="Geometría"></button>
   <hr>
   <button data-act="undo" title="Deshacer" aria-label="Deshacer"></button>
   <button data-act="redo" title="Rehacer" aria-label="Rehacer"></button>
   <hr>
   <button data-pop="insert" title="Insertar" aria-label="Insertar"></button>
-  <button data-pop="bg" title="Fondo" aria-label="Fondo"></button>
   <button data-pop="menu" title="Menú" aria-label="Menú"></button>
 </nav>
+
+<button id="present-tab" aria-label="Mostrar herramientas"></button>
 
 <!-- Botón modificador del pulgar -->
 <button id="thumb" aria-label="Mantén presionado para borrar"></button>
@@ -43,7 +47,9 @@
   <button data-sel="delete">Borrar</button>
   <button data-sel="dup">Duplicar</button>
   <button data-sel="crop" class="only-image">Recortar</button>
+  <button data-sel="color">Color</button>
   <button data-sel="front">Al frente</button>
+  <div id="sel-colors" class="hidden"></div>
 </div>
 
 <!-- Popovers -->
@@ -83,6 +89,14 @@
   </div>
 </div>
 
+<div id="pop-geo" class="pop hidden">
+  <button class="item" data-geo="ruler"><b>📏</b> Regla <em data-on="ruler"></em></button>
+  <button class="item" data-geo="prot"><b>◠</b> Transportador <em data-on="prot"></em></button>
+  <button class="item" data-geo="compass"><b>⊙</b> Compás</button>
+  <div class="hint geo-hint">Un dedo mueve la regla o el transportador; dos dedos lo giran. Escribe pegado al borde y la línea sale recta. En el centro del transportador trazas ángulos exactos.</div>
+  <button class="item" data-geo="off">✕ Quitar instrumentos</button>
+</div>
+
 <div id="pop-insert" class="pop hidden">
   <button class="item" data-ins="formula"><b>∑</b> Fórmula</button>
   <button class="item" data-ins="graph"><b>ƒ</b> Graficar ecuación</button>
@@ -110,6 +124,7 @@
     <span id="pg-label">1 / 1</span>
     <button data-pg="next" class="big">▶</button>
   </div>
+  <button class="item" data-pg="bg">▦ Fondo de esta página</button>
   <button class="item" data-pg="new">＋ Página nueva</button>
   <button class="item" data-pg="dup">⧉ Duplicar página</button>
   <button class="item" data-pg="clear">⌫ Limpiar esta página</button>
@@ -118,6 +133,7 @@
 
 <div id="pop-menu" class="pop hidden">
   <button class="item" data-menu="home">⌂ Inicio (mis pizarras)</button>
+  <button class="item" data-menu="present">▣ Modo presentación</button>
   <button class="item" data-menu="calibrate">◎ Calibrar lápiz</button>
   <button class="item" data-menu="settings">⚙ Ajustes</button>
   <button class="item" data-menu="pdf">⇩ Exportar PDF</button>
@@ -137,6 +153,21 @@
       <button id="tex-ok" class="primary">Insertar</button>
     </div>
     <div class="mf-wrap" id="tex-wrap"><span class="mf-loading">Cargando editor…</span></div>
+  </div>
+</div>
+
+<div id="dlg-text" class="dlg sheet hidden">
+  <div class="dlg-box">
+    <div class="sheet-head">
+      <h3>Texto</h3>
+      <select id="txt-size"><option value="s">Pequeño</option><option value="m">Normal</option><option value="l">Grande</option><option value="t">Título</option></select>
+      <label class="chk txt-b"><input type="checkbox" id="txt-bold"> <b>N</b></label>
+      <div class="swatches" id="txt-colors"></div>
+      <span class="spacer"></span>
+      <button data-close>Cancelar</button>
+      <button id="txt-ok" class="primary">Poner</button>
+    </div>
+    <textarea id="txt-input" rows="2" placeholder="Escribe aquí (Enter = nueva línea)"></textarea>
   </div>
 </div>
 

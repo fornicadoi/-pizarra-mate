@@ -7,7 +7,7 @@
   --accent: #3b82f6;
   --danger: #ef4444;
   --bar-w: 46px;
-  --btn: 38px;
+  --btn: 34px;
   --safe-l: 0px;
   --safe-r: 0px;
 }
@@ -38,7 +38,7 @@ body.drawing.autohide #hud { opacity: .25; }
 #toolbar {
   position: fixed; top: 0; bottom: 0; width: var(--bar-w);
   background: var(--ui); display: flex; flex-direction: column; align-items: center;
-  padding: 4px 0; gap: 2px; overflow-y: auto; scrollbar-width: none; z-index: 10;
+  padding: 3px 0; gap: 1px; overflow-y: auto; scrollbar-width: none; z-index: 10;
   transition: transform .14s ease, opacity .14s ease; touch-action: pan-y;
 }
 #toolbar::-webkit-scrollbar { display: none; }
@@ -50,11 +50,11 @@ body.drawing.autohide.left-handed #toolbar { transform: translateX(100%); opacit
   flex: 0 0 auto; width: var(--btn); height: var(--btn); border: 0; border-radius: 9px;
   background: transparent; display: grid; place-items: center; padding: 0;
 }
-#toolbar button svg { width: 22px; height: 22px; }
+#toolbar button svg { width: 21px; height: 21px; }
 #toolbar button.active { background: var(--accent); }
 #toolbar button:active { background: var(--ui3); }
 #toolbar button.disabled { opacity: .35; }
-#toolbar hr { width: 26px; border: 0; border-top: 1px solid var(--ui3); margin: 2px 0; flex: 0 0 auto; }
+#toolbar hr { width: 26px; border: 0; border-top: 1px solid var(--ui3); margin: 1px 0; flex: 0 0 auto; }
 #toolbar .pen-dot { position: absolute; }
 #toolbar button[data-tool="pen"] { position: relative; }
 #toolbar button[data-tool="pen"] i {
@@ -503,3 +503,37 @@ body.dropping #board::after { content: 'Suelta aquí la imagen o el PDF'; positi
   #toolbar button.active:hover { background: var(--accent); }
   .h-card:hover { transform: translateY(-3px); }
 }
+
+/* =========================================================
+   Geometría, texto, color de selección
+   ========================================================= */
+#pop-geo .item em { margin-left: auto; font-style: normal; color: #4ade80; font-weight: 700; }
+#pop-geo .item em.on::after { content: '✓'; }
+.geo-hint { color: var(--muted); font-size: 12px; padding: 4px 10px 6px; max-width: 300px; }
+#txt-input { width: 100%; resize: none; font: 500 20px system-ui, sans-serif; padding: 10px; border-radius: 10px; border: 1px solid var(--ui3);
+  background: #fff; color: #111; }
+.txt-b { color: var(--fg); display: flex; align-items: center; gap: 4px; }
+#sel-bar { flex-wrap: wrap; max-width: 92vw; }
+#sel-colors { flex-basis: 100%; display: flex; gap: 6px; padding: 4px 6px 2px; justify-content: center; }
+#sel-colors button { width: 26px; height: 26px; border-radius: 50%; padding: 0; border: 2px solid rgba(255,255,255,.3); }
+
+/* =========================================================
+   Modo presentación (lo que ven los alumnos en Meet)
+   ========================================================= */
+#present-tab { display: none; }
+#btn-present { font-size: 0 !important; min-width: 36px !important; padding: 0 !important; display: grid; place-items: center; }
+#btn-present svg { width: 18px; height: 18px; }
+body.present #toolbar { transform: translateX(-110%); opacity: 0; pointer-events: none; }
+body.present.left-handed #toolbar { transform: translateX(110%); }
+body.present #hud { opacity: 0; pointer-events: none; transition: opacity .2s; }
+body.present #thumb { opacity: .14; transform: scale(.85); }
+body.present #thumb.held { opacity: .9; }
+body.present #present-tab { display: block; position: fixed; top: 50%; width: 14px; height: 74px; margin-top: -37px; z-index: 11; border: 0; padding: 0;
+  background: rgba(15,23,42,.18); border-radius: 0 10px 10px 0; transition: background .2s, width .2s; }
+body.present.right-handed #present-tab { left: 0; }
+body.present.left-handed #present-tab { right: 0; border-radius: 10px 0 0 10px; }
+body.present #present-tab::after { content: ''; position: absolute; left: 5px; top: 28px; width: 4px; height: 18px; border-radius: 2px; background: rgba(255,255,255,.7); }
+body.present.reveal #toolbar { transform: none; opacity: 1; pointer-events: auto; }
+body.present.reveal #hud { opacity: 1; pointer-events: auto; }
+body.present.reveal #present-tab { opacity: 0; pointer-events: none; }
+#btn-present.on { background: var(--accent) !important; }

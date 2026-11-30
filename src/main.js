@@ -1,13 +1,14 @@
 import * as store from './store.js';
 import { initHome, runSplash } from './home.js';
 import { correct, OneEuro, postSmooth } from './inkfilter.js';
+import { inst, initInstruments, toggleInstrument, hitBody, guideAt, guidedPath, manipStart, manipAdd, manipOwns, manipActive, manipMove, manipEnd, drawInstruments, badge, compassPath } from './instruments.js';
 import { openCalibration as runCalibration, closeCalibration, calibrationOpen } from './calibration.js';
 import { initPcLink, openPdfFile } from './pclink.js';
 import { initUpdater } from './updater.js';
 import { initRemote } from './remote.js';
 import { ICONS } from './icons.js';
 import {
-  PAGE_W, PAGE_H, BACKGROUNDS, drawPage, drawLiveStroke, drawBgThumb, getImage,
+  PAGE_W, PAGE_H, CELL, BACKGROUNDS, drawPage, fmtNum, measureText, drawLiveStroke, drawBgThumb, getImage,
 } from './render.js';
 import {
   itemBBox, unionBBox, rectsIntersect, distToStroke, eraseFromStroke, recognizeShape,
@@ -432,22 +433,39 @@ function drawLiveNow() {
     else drawLiveStroke(c, cur.pts, cur.style, cur.pred);
     c.restore();
   }
+  if (cur && cur.kind === 'compass') {
+    const cp = cur.cp;
+    c.save();
+    c.fillStyle = '#ef4444'; c.beginPath(); c.arc(cp.cx, cp.cy, 5 / view.s, 0, Math.PI * 2); c.fill();
+    if (cp.r > 0) {
+      c.strokeStyle = 'rgba(100,116,139,.7)'; c.lineWidth = 1.5 / view.s; c.setLineDash([6 / view.s, 6 / view.s]);
+      c.beginPath(); c.arc(cp.cx, cp.cy, cp.r, 0, Math.PI * 2); c.stroke();
+      const [ex, ey] = toWorld(cur.sx, cur.sy), a = Math.atan2(ey - cp.cy, ex - cp.cx);
+      c.beginPath(); c.moveTo(cp.cx, cp.cy); c.lineTo(cp.cx + Math.cos(a) * cp.r, cp.cy + Math.sin(a) * cp.r); c.stroke();
+      c.setLineDash([]);
+      if (cp.arc) drawLiveStroke(c, compassPath(cp), { color: settings.color, w: settings.width, k: true, dash: settings.dash });
+    }
+    c.restore();
+  }
   // en coordenadas de pantalla
   c.setTransform(dpr, 0, 0, dpr, 0, 0);
+  drawInstruments(c, rotLabel);
+  if (cur && cur.kind === 'draw' && cur.gp && cur.gp.label) badge(c, cur.gp.label, cur.gp.at[0], cur.gp.at[1] - 26);
+  if (cur && cur.kind === 'compass' && cur.cp.r > 0) badge(c, cur.cp.arc ? `${Math.round(Math.abs(cur.cp.acc) * 180 / Math.PI)}°` : `r = ${unitLabel(cur.cp.r)}`, cur.sx, cur.sy - 30);
   if (selection.length) drawSelectionBox(c);
-  if (cur && cur.kind === 'sel-rect') {
-    const [x0, y0] = toScreen(cur.wx0, cur.wy0), [x1, y1] = toScreen(cur.wx, cur.wy);
-    c.save(); c.setLineDash([6, 5]); c.strokeStyle = '#2563eb'; c.lineWidth = 1.5;
-    c.fillStyle = 'rgba(37,99,235,.08)';
-    c.fillRect(Math.min(x0, x1), Math.min(y0, y1), Math.abs(x1 - x0), Math.abs(y1 - y0));
-    c.strokeRect(Math.min(x0, x1), Math.min(y0, y1), Math.abs(x1 - x0), Math.abs(y1 - y0)); c.restore();
+  if (cur && cur.kind === 'sel-rect' && cur.lasso.length >= 4) {
+    const L = cur.lasso;
+    c.save(); c.setLineDash([6, 5]); c.strokeStyle = '#2563eb'; c.lineWidth = 1.6; c.fillStyle = 'rgba(37,99,235,.08)';
+    c.beginPath();
+    for (let i = 0; i < L.length; i += 2) { const [x, y] = toScreen(L[i], L[i + 1]); i ? c.lineTo(x, y) : c.moveTo(x, y); }
+    c.closePath(); c.fill(); c.stroke(); c.restore();
   }
   if (cur && cur.kind === 'erase') {
     c.save(); c.beginPath(); c.arc(cur.sx, cur.sy, settings.eraserSize / 2, 0, Math.PI * 2);
     c.fillStyle = 'rgba(239,68,68,.12)'; c.fill(); c.strokeStyle = '#ef4444'; c.lineWidth = 1.5; c.stroke(); c.restore();
   }
   drawLaser(c);
-  if (cur && settings.ghost && (cur.kind === 'draw') && !cur.shape) drawGhost(c, cur.sx, cur.sy);
+  if (cur && settings.ghost && !document.body.classList.contains('present') && (cur.kind === 'draw') && !cur.shape && !cur.guide) drawGhost(c, cur.sx, cur.sy);
   if (laserTrail.length) renderLive();
 }
 
@@ -510,7 +528,7 @@ function positionSelBar(r) {
   const showCrop = selection.length === 1 && selection[0].t === 'i';
   bar.querySelector('[data-sel="crop"]').classList.toggle('hidden', !showCrop);
   let edit = bar.querySelector('[data-sel="edit"]');
-  if (selection.length === 1 && (selection[0].t === 'f' || selection[0].t === 'e')) {
+  if (selection.length === 1 && (selection[0].t === 'f' || selection[0].t === 'e' || selection[0].t === 'x')) {
     if (!edit) { edit = document.createElement('button'); edit.dataset.sel = 'edit'; edit.textContent = 'Editar'; bar.prepend(edit); }
   } else if (edit) edit.remove();
   bar.classList.remove('hidden');
@@ -523,6 +541,7 @@ function positionSelBar(r) {
 }
 function clearSelection() {
   selection = [];
+  $('#sel-colors').classList.add('hidden');
   $('#sel-bar').classList.add('hidden');
   renderLive();
 }
@@ -540,6 +559,7 @@ let cur = null;             // acción en curso
 let mode = 'idle';          // idle | action | pinch | pan | blocked
 let pinch = null, pan = null;
 let lastContact = '—';
+let rotLabel = null;
 
 function contactSize(e) { return Math.max(e.width || 0, e.height || 0); }
 function classify(e) {
@@ -596,7 +616,11 @@ function onDown(e) {
   if (closePopovers()) { p.ignored = true; return; }
 
   if (mode === 'idle') {
-    if (p.kind === 'finger') startPan(e.pointerId); else startAction(e);
+    const body = hitBody(e.clientX, e.clientY);
+    if (body) { mode = 'instr'; manipStart(body, e.pointerId, e.clientX, e.clientY); renderLive(); }
+    else if (p.kind === 'finger') startPan(e.pointerId); else startAction(e);
+  } else if (mode === 'instr') {
+    if (!manipAdd(e.pointerId, e.clientX, e.clientY)) p.ignored = true; // segundo dedo: girar
   } else if (mode === 'pan') {
     if (p.kind === 'finger') { const first = pan.id; pan = null; startPinch(first, e.pointerId); }
     else { pan = null; startAction(e); } // el lápiz manda
@@ -632,6 +656,7 @@ function onMove(e) {
     }
   }
   p.x = e.clientX; p.y = e.clientY;
+  if (mode === 'instr' && manipOwns(e.pointerId)) { rotLabel = manipMove(e.pointerId, e.clientX, e.clientY); renderLive(); return; }
   if (mode === 'pinch' && pinch && pinch.ids.includes(e.pointerId)) { updatePinch(); return; }
   if (mode === 'pan' && pan && pan.id === e.pointerId) { updatePan(); return; }
   if (mode === 'action' && cur && cur.id === e.pointerId) {
@@ -655,7 +680,10 @@ function onUp(e) {
   const p = pointers.get(e.pointerId);
   pointers.delete(e.pointerId);
   if (!p) return;
-  if (mode === 'action' && cur && cur.id === e.pointerId) {
+  if (mode === 'instr' && manipOwns(e.pointerId)) {
+    manipEnd(e.pointerId);
+    if (!manipActive()) { mode = 'idle'; rotLabel = null; renderLive(); }
+  } else if (mode === 'action' && cur && cur.id === e.pointerId) {
     if (e.type === 'pointercancel' && cur.kind !== 'draw') cancelAction(); else endAction();
   } else if (mode === 'pinch' && pinch && pinch.ids.includes(e.pointerId)) {
     pinch = null; mode = 'blocked';
@@ -706,6 +734,7 @@ window.addEventListener('pointerup', (e) => { if (mousePan && e.pointerType === 
 
 // ---------- Acciones de un solo puntero ----------
 function startAction(e) {
+  if (document.body.classList.contains('reveal') && !openPop) document.body.classList.remove('reveal');
   const [sx, sy] = corrPt(e, e.clientX, e.clientY);
   const t = effectiveTool();
   mode = 'action';
@@ -714,6 +743,8 @@ function startAction(e) {
   else if (t === 'eraser') startErase(sx, sy);
   else if (t === 'laser') { cur.kind = 'laser'; laserTrail.push({ x: sx, y: sy, t: performance.now(), gap: true }); }
   else if (t === 'select') startSelect(sx, sy);
+  else if (t === 'compass') startCompass(sx, sy);
+  else if (t === 'text') { cur.kind = 'text'; }
   if (settings.autohide && (cur.kind === 'draw' || cur.kind === 'erase' || cur.kind === 'laser')) {
     // se oculta solo si el trazo dura un poco (los guiones rápidos no hacen parpadear la barra)
     cur.hideTimer = setTimeout(() => { if (cur) document.body.classList.add('drawing'); }, 160);
@@ -730,11 +761,14 @@ function moveAction(sx, sy, t) {
   else if (cur.kind === 'erase') moveErase(psx, psy, sx, sy);
   else if (cur.kind === 'laser') laserTrail.push({ x: sx, y: sy, t: performance.now() });
   else if (cur.kind && cur.kind.startsWith('sel')) moveSelect(sx, sy);
+  else if (cur.kind === 'compass') moveCompass(sx, sy);
 }
 
 function endAction() {
   if (!cur) return;
   if (cur.kind === 'draw') endDraw();
+  else if (cur.kind === 'compass') endCompass();
+  else if (cur.kind === 'text') { if (cur.travel < 12) { const [wx, wy] = toWorld(cur.sx0, cur.sy0); setTimeout(() => openText(null, wx, wy), 0); } }
   else if (cur.kind === 'erase') endErase();
   else if (cur.kind && cur.kind.startsWith('sel')) endSelect();
   clearTimeout(cur.holdTimer); clearTimeout(cur.hideTimer);
@@ -765,9 +799,13 @@ function startDraw(sx, sy, t) {
   const [wx, wy] = toWorld(fx, fy);
   cur.pts = [wx, wy];               // lo que se ve mientras escribes
   cur.pred = null;
+  cur.guide = settings.hl ? null : guideAt(sx, sy);
+  if (cur.guide) { cur.gp = guidedPath(cur.guide, sx, sy); cur.pts = screenToWorldPts(cur.gp.pts); return; }
   armHold(sx, sy);
 }
+function screenToWorldPts(sp) { const o = []; for (let i = 0; i < sp.length; i += 2) { const w = toWorld(sp[i], sp[i + 1]); o.push(w[0], w[1]); } return o; }
 function moveDraw(sx, sy, t) {
+  if (cur.guide) { cur.gp = guidedPath(cur.guide, sx, sy); cur.pts = screenToWorldPts(cur.gp.pts); return; }
   if (cur.shape) return;
   cur.raw.push(sx, sy);
   const [fx, fy] = cur.f.filter(sx, sy, t);
@@ -794,7 +832,8 @@ function armHold(sx, sy) {
 }
 function endDraw() {
   let pts, k = 0;
-  if (cur.shape) { pts = cur.shape.pts; k = 1; }
+  if (cur.guide) { pts = cur.pts; k = 1; if (pts.length === 4 && Math.hypot(pts[2] - pts[0], pts[3] - pts[1]) * view.s < 2) pts = pts.slice(0, 2); }
+  else if (cur.shape) { pts = cur.shape.pts; k = 1; }
   else {
     // versión final: suavizado sin retraso sobre las muestras corregidas (quita la ondulación)
     const sm = postSmooth(cur.raw, inkSigma());
@@ -815,6 +854,47 @@ function endDraw() {
   snapshot();
   page().items = page().items.concat([it]);
   afterChange();
+}
+
+// ---------- Compás ----------
+function startCompass(sx, sy) {
+  cur.kind = 'compass';
+  const [wx, wy] = toWorld(sx, sy);
+  cur.cp = { cx: wx, cy: wy, r: 0, arc: false };
+  cur.still = { x: sx, y: sy, t: performance.now() };
+}
+function moveCompass(sx, sy) {
+  const cp = cur.cp;
+  const [wx, wy] = toWorld(sx, sy);
+  const a = Math.atan2(wy - cp.cy, wx - cp.cx);
+  if (cp.arc) {
+    let da = a - cp.last; if (da > Math.PI) da -= 2 * Math.PI; if (da < -Math.PI) da += 2 * Math.PI;
+    cp.acc += da; cp.last = a;
+  } else cp.r = Math.hypot(wx - cp.cx, wy - cp.cy);
+  if (Math.hypot(sx - cur.still.x, sy - cur.still.y) > 4) {
+    cur.still = { x: sx, y: sy, t: performance.now() };
+    clearTimeout(cur.holdTimer);
+    if (!cp.arc && cp.r * view.s > 14) cur.holdTimer = setTimeout(() => {
+      if (!cur || cur.kind !== 'compass' || cp.arc) return;
+      const [x, y] = toWorld(cur.sx, cur.sy);
+      cp.arc = true; cp.a0 = cp.last = Math.atan2(y - cp.cy, x - cp.cx); cp.acc = 0;
+      try { navigator.vibrate && navigator.vibrate(14); } catch {}
+      renderLive();
+    }, 450);
+  }
+}
+function endCompass() {
+  const cp = cur.cp;
+  if (cp.r * view.s < 6 || (cp.arc && Math.abs(cp.acc) < 0.05)) return;
+  const it = { t: 's', id: uid(), color: settings.color, w: settings.width, pts: roundPts(compassPath(cp)), k: 1 };
+  if (settings.dash) it.dash = 1;
+  snapshot();
+  page().items = page().items.concat([it]);
+  afterChange();
+}
+function unitLabel(worldLen) {
+  const u = page().bg === 'cartesian' || page().bg === 'numberline' ? (page().unit || 1) : 1;
+  return fmtNum(Math.round(worldLen / CELL * u * 10) / 10);
 }
 
 // ---------- Borrador ----------
@@ -891,6 +971,7 @@ function startSelect(sx, sy) {
   if (hit) { setSelection(withGroup(hit)); return beginTransform('sel-move'); }
   clearSelection();
   cur.kind = 'sel-rect';
+  cur.lasso = [wx, wy];
 }
 function beginTransform(kind) {
   cur.kind = kind;
@@ -902,7 +983,7 @@ function beginTransform(kind) {
 function moveSelect(sx, sy) {
   const [wx, wy] = toWorld(sx, sy);
   cur.wx = wx; cur.wy = wy;
-  if (cur.kind === 'sel-rect') return;
+  if (cur.kind === 'sel-rect') { const l = cur.lasso; if (Math.hypot(wx - l[l.length - 2], wy - l[l.length - 1]) * view.s > 3) l.push(wx, wy); return; }
   let next;
   if (cur.kind === 'sel-move') {
     const dx = wx - cur.wx0, dy = wy - cur.wy0;
@@ -919,16 +1000,31 @@ function moveSelect(sx, sy) {
   selection = next;
   renderStatic();
 }
+function inPoly(x, y, P) {
+  let inside = false;
+  for (let i = 0, j = P.length - 2; i < P.length; j = i, i += 2) {
+    const xi = P[i], yi = P[i + 1], xj = P[j], yj = P[j + 1];
+    if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
+}
 function endSelect() {
   if (cur.kind === 'sel-rect') {
-    const x0 = Math.min(cur.wx0, cur.wx), y0 = Math.min(cur.wy0, cur.wy);
-    const rect = { x: x0, y: y0, w: Math.abs(cur.wx - cur.wx0), h: Math.abs(cur.wy - cur.wy0) };
-    if (rect.w * view.s < 6 && rect.h * view.s < 6) return clearSelection();
+    const L = cur.lasso;
+    if (L.length < 8 || cur.travel < 12) return clearSelection();
+    // un elemento entra si la mayor parte de él queda dentro del lazo
     const picked = page().items.filter(it => {
-      const b = itemBBox(it), cx = b.x + b.w / 2, cy = b.y + b.h / 2;
-      return cx >= rect.x && cx <= rect.x + rect.w && cy >= rect.y && cy <= rect.y + rect.h;
+      if (it.t === 's') {
+        let n = 0, k = 0; const step = Math.max(2, Math.floor(it.pts.length / 40) * 2);
+        for (let i = 0; i < it.pts.length; i += step) { n++; if (inPoly(it.pts[i], it.pts[i + 1], L)) k++; }
+        return n && k / n >= 0.5;
+      }
+      const b = itemBBox(it);
+      return inPoly(b.x + b.w / 2, b.y + b.h / 2, L);
     });
-    setSelection(picked);
+    const grouped = new Set(picked);
+    for (const it of picked) if (it.g) for (const x of page().items) if (x.g === it.g) grouped.add(x);
+    setSelection(page().items.filter(it => grouped.has(it)));
     return;
   }
   if (cur.travel < 3) { dropSnapshot(); return; }
@@ -943,7 +1039,23 @@ function scaleItem(it, ox, oy, f) {
   return { ...it, x: ox + (it.x - ox) * f, y: oy + (it.y - oy) * f, w: it.w * f, h: it.h * f, scale: (it.scale || 1) * f };
 }
 
+async function recolorSelection(color) {
+  const nu = [];
+  let mj = false; try { if (selection.some(it => it.t === 'f')) { await loadMathJax(); mj = true; } } catch {}
+  for (const it of selection) {
+    if (it.t === 's' || it.t === 'x') nu.push({ ...it, color });
+    else if (it.t === 'f' && mj) {
+      try { const r = texToSvg(it.tex, color); nu.push({ ...it, color, src: svgDataUrl(r.svg, Math.ceil(it.w * 2), Math.ceil(it.h * 2)) }); } catch { nu.push(it); }
+    } else nu.push(it);
+  }
+  snapshot();
+  const map = new Map(selection.map((it, i) => [it, nu[i]]));
+  page().items = page().items.map(it => map.get(it) || it);
+  setSelection(nu); afterChange();
+}
 $('#sel-bar').addEventListener('click', (e) => {
+  const sw = e.target.closest('[data-sc]');
+  if (sw) { recolorSelection(sw.dataset.sc); return; }
   const b = e.target.closest('button'); if (!b || !selection.length) return;
   const act = b.dataset.sel;
   if (act === 'delete') {
@@ -967,7 +1079,8 @@ $('#sel-bar').addEventListener('click', (e) => {
     page().items = page().items.filter(it => !set.has(it)).concat(selection);
     afterChange();
   } else if (act === 'crop') openCrop(selection[0]);
-  else if (act === 'edit') { if (selection[0].t === 'f') openFormula(selection[0]); else openElementEdit(selection[0]); }
+  else if (act === 'color') { $('#sel-colors').classList.toggle('hidden'); positionSelBar(selBBoxScreen()); }
+  else if (act === 'edit') { const it = selection[0]; if (it.t === 'f') openFormula(it); else if (it.t === 'x') openText(it); else openElementEdit(it); }
 });
 
 // ============================================================
@@ -992,13 +1105,19 @@ thumb.addEventListener('lostpointercapture', releaseThumb);
 // ============================================================
 // Barra de herramientas y popovers
 // ============================================================
+function setupSelColors() {
+  const box = $('#sel-colors');
+  for (const c of COLORS.filter(c => c !== '#ffffff')) { const b = document.createElement('button'); b.style.background = c; b.dataset.sc = c; box.appendChild(b); }
+}
 function setupToolbar() {
-  const map = { pen: 'pen', eraser: 'eraser', laser: 'laser', select: 'select' };
+  setupSelColors();
+  const map = { pen: 'pen', eraser: 'eraser', laser: 'laser', select: 'select', text: 'text' };
   for (const [k, ic] of Object.entries(map)) $(`[data-tool="${k}"]`).innerHTML = ICONS[ic] + (k === 'pen' ? '<i></i>' : '');
   $('[data-act="undo"]').innerHTML = ICONS.undo;
   $('[data-act="redo"]').innerHTML = ICONS.redo;
   $('[data-pop="insert"]').innerHTML = ICONS.insert;
-  $('[data-pop="bg"]').innerHTML = ICONS.bg;
+  $('[data-pop="geo"]').innerHTML = ICONS.geo;
+  $('#btn-present').innerHTML = ICONS.present;
   $('[data-pop="menu"]').innerHTML = ICONS.menu;
   updatePenDot();
 }
@@ -1007,6 +1126,7 @@ function updatePenDot() { const i = $('[data-tool="pen"] i'); if (i) i.style.bac
 function setTool(t) {
   tool = t;
   $$('#toolbar .tool').forEach(b => b.classList.toggle('active', b.dataset.tool === t));
+  $('[data-pop="geo"]').classList.toggle('active', t === 'compass');
   if (t !== 'select') clearSelection();
 }
 
@@ -1044,6 +1164,7 @@ function onBarClick(e) {
     closePopovers(); setTool(t); return;
   }
   if (b.dataset.act === 'fit') { closePopovers(); fitAll(); }
+  if (b.dataset.act === 'present') { closePopovers(); setPresent(!document.body.classList.contains('present')); }
   if (b.dataset.act === 'undo') { closePopovers(); undo(); }
   if (b.dataset.act === 'redo') { closePopovers(); redo(); }
   if (b.dataset.act === 'zoom') {
@@ -1074,6 +1195,8 @@ function syncPopovers() {
   // borrador
   $('#eraser-size').value = settings.eraserSize; $('#eraser-size-val').textContent = settings.eraserSize;
   $$('input[name="emode"]').forEach(r => { r.checked = r.value === settings.eraserMode; });
+  // geometría
+  $$('#pop-geo [data-on]').forEach(e => e.classList.toggle('on', !!inst[e.dataset.on]));
   // páginas
   $('#pg-label').textContent = `${doc.cur + 1} / ${doc.pages.length}`;
   // fondo
@@ -1115,6 +1238,19 @@ $('#pen-dash').addEventListener('change', (e) => { settings.dash = e.target.chec
 $('#eraser-size').addEventListener('input', (e) => { settings.eraserSize = +e.target.value; $('#eraser-size-val').textContent = settings.eraserSize; saveSettings(); });
 $$('input[name="emode"]').forEach(r => r.addEventListener('change', () => { settings.eraserMode = r.value; saveSettings(); }));
 
+$('#pop-geo').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-geo]'); if (!b) return;
+  const g = b.dataset.geo;
+  if (g === 'ruler' || g === 'prot') {
+    const a = availRect();
+    const [wx, wy] = toWorld(a.x + a.w / 2 + (g === 'prot' ? 60 : -40), a.y + a.h * (g === 'prot' ? 0.68 : 0.42));
+    const on = toggleInstrument(g, wx, wy);
+    toast(on ? (g === 'ruler' ? 'Regla: un dedo la mueve, dos la giran' : 'Transportador: un dedo lo mueve, dos lo giran') : (g === 'ruler' ? 'Regla guardada' : 'Transportador guardado'));
+  }
+  if (g === 'compass') { setTool('compass'); toast('Compás: toca el centro y arrastra. Quieto ½ s = solo un arco'); }
+  if (g === 'off') { inst.ruler = null; inst.prot = null; if (tool === 'compass') setTool('pen'); }
+  closePopovers(); renderLive();
+});
 $('#pop-bg').addEventListener('click', (e) => {
   const b = e.target.closest('[data-bg]'); if (!b) return;
   page().bg = b.dataset.bg;
@@ -1128,6 +1264,7 @@ $('#pop-pages').addEventListener('click', (e) => {
   if (a === 'prev' && doc.cur > 0) goPage(doc.cur - 1);
   if (a === 'next') { if (doc.cur < doc.pages.length - 1) goPage(doc.cur + 1); else { addPage(); } }
   if (a === 'new') { addPage(); closePopovers(); }
+  if (a === 'bg') { syncPopovers(); showPop('bg', $('#page-badge')); return; }
   if (a === 'dup') {
     const p = page();
     doc.pages.splice(doc.cur + 1, 0, { id: uid(), bg: p.bg, unit: p.unit, items: p.items.slice() });
@@ -1177,10 +1314,35 @@ $('#pop-menu').addEventListener('click', async (e) => {
   closePopovers();
   const a = b.dataset.menu;
   if (a === 'home') goHome();
+  if (a === 'present') setPresent(!document.body.classList.contains('present'));
   if (a === 'calibrate') openCalibration();
   if (a === 'settings') openSettings();
   if (a === 'pdf') exportPdf();
 });
+
+// ============================================================
+// Modo presentación: los alumnos solo ven la hoja
+// ============================================================
+let revealTimer = 0;
+function setPresent(on) {
+  document.body.classList.toggle('present', on);
+  document.body.classList.remove('reveal');
+  $('#btn-present').classList.toggle('on', on);
+  const it = $('[data-menu="present"]'); if (it) it.textContent = on ? '▣ Salir del modo presentación' : '▣ Modo presentación';
+  if (on) toast('Modo presentación: toca la pestaña del borde para ver las herramientas', 2600);
+  renderLive();
+}
+function reveal() {
+  if (!document.body.classList.contains('present')) return;
+  document.body.classList.add('reveal');
+  clearTimeout(revealTimer);
+  revealTimer = setTimeout(function hideLater() {
+    if (openPop || anyDialogOpen()) { revealTimer = setTimeout(hideLater, 1500); return; }
+    document.body.classList.remove('reveal');
+  }, 4000);
+}
+$('#present-tab').addEventListener('click', reveal);
+['#toolbar', '#hud'].forEach(q => $(q).addEventListener('pointerdown', () => { if (document.body.classList.contains('reveal')) reveal(); }));
 
 // ============================================================
 // Diálogos genéricos
@@ -1276,6 +1438,49 @@ $('#tex-ok').addEventListener('click', async () => {
   closeDlg('#dlg-formula');
   afterChange();
 });
+
+// ============================================================
+// Texto
+// ============================================================
+let editingText = null, textAt = null, textColor = null;
+const TEXT_SIZES = { s: 28, m: 40, l: 60, t: 84 };
+function openText(item = null, wx, wy) {
+  editingText = item; textAt = item ? null : [wx, wy];
+  $('#txt-input').value = item ? item.text : '';
+  $('#txt-size').value = item ? (Object.keys(TEXT_SIZES).find(k => TEXT_SIZES[k] === item.size) || 'm') : (settings.textSize || 'm');
+  $('#txt-bold').checked = item ? !!item.bold : false;
+  textColor = item ? item.color : (settings.color === '#ffffff' || settings.color === '#facc15' ? '#111827' : settings.color);
+  const sw = $('#txt-colors');
+  if (!sw.children.length) for (const c of COLORS.filter(c => c !== '#ffffff' && c !== '#facc15')) {
+    const b = document.createElement('button'); b.style.background = c; b.dataset.c = c;
+    b.addEventListener('click', () => { textColor = c; [...sw.children].forEach(x => x.classList.toggle('on', x.dataset.c === c)); });
+    sw.appendChild(b);
+  }
+  [...sw.children].forEach(x => x.classList.toggle('on', x.dataset.c === textColor));
+  $('#txt-ok').textContent = item ? 'Guardar' : 'Poner';
+  openDlg('#dlg-text');
+  setTimeout(() => $('#txt-input').focus(), 60);
+}
+$('#txt-ok').addEventListener('click', () => {
+  const text = $('#txt-input').value.replace(/\s+$/, '');
+  if (!text.trim()) { closeDlg('#dlg-text'); return; }
+  const size = TEXT_SIZES[$('#txt-size').value] || 40, bold = $('#txt-bold').checked;
+  settings.textSize = $('#txt-size').value; saveSettings();
+  const m = measureText(text, size, bold);
+  snapshot();
+  if (editingText) {
+    const old = editingText, k = old.w / old.baseW;
+    const it = { ...old, text, size, bold, color: textColor, baseW: m.w, w: m.w * k, h: m.h * k };
+    page().items = page().items.map(x => x === old ? it : x);
+    setSelection([it]);
+  } else {
+    const it = { t: 'x', id: uid(), text, size, bold, color: textColor, x: textAt[0], y: textAt[1] - size * 0.6, w: m.w, h: m.h, baseW: m.w };
+    page().items = page().items.concat([it]);
+  }
+  closeDlg('#dlg-text');
+  afterChange();
+});
+$('#txt-input').addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) $('#txt-ok').click(); });
 
 // ============================================================
 // Gráficas (siempre dentro de un plano cartesiano arrastrable)
@@ -1718,7 +1923,7 @@ document.addEventListener('keydown', (e) => {
   else if ((e.key === 'Delete' || e.key === 'Backspace') && selection.length) $('[data-sel="delete"]').click();
   else if (!e.ctrlKey && !e.metaKey && !e.altKey && doc && !home.visible()) {
     const k = e.key.toLowerCase();
-    const map = { p: 'pen', b: 'pen', e: 'eraser', l: 'laser', s: 'select', v: 'select' };
+    const map = { p: 'pen', b: 'pen', e: 'eraser', l: 'laser', s: 'select', v: 'select', t: 'text', c: 'compass' };
     if (map[k]) setTool(map[k]);
     else if (k === 'arrowright' || k === 'pagedown') { if (doc.cur < doc.pages.length - 1) goPage(doc.cur + 1); }
     else if (k === 'arrowleft' || k === 'pageup') { if (doc.cur > 0) goPage(doc.cur - 1); }
@@ -1742,6 +1947,10 @@ async function init() {
     if (native) ctxL = cvL.getContext('2d', { desynchronized: true }) || ctxL;
   } catch {}
   const splash = runSplash();
+  initInstruments({
+    toScreen, toWorld, s: () => view.s, cw: () => cw, ch: () => ch,
+    unit: () => (doc && (page().bg === 'cartesian' || page().bg === 'numberline') ? page().unit || 1 : 1),
+  });
   const s = await store.get('settings');
   if (s) settings = { ...DEFAULTS, ...s };
   setupToolbar(); updateThumbIcon();
