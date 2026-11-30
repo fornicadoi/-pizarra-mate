@@ -211,8 +211,26 @@ export function getImage(src, onload) {
   return im;
 }
 
+const textFont = (size, bold) => `${bold ? '700' : '500'} ${size}px system-ui, -apple-system, Roboto, "Segoe UI", sans-serif`;
+let mctx = null;
+export function measureText(text, size, bold) {
+  mctx = mctx || document.createElement('canvas').getContext('2d');
+  mctx.font = textFont(size, bold);
+  const lines = text.split('\n');
+  return { w: Math.max(size * 0.5, ...lines.map(l => mctx.measureText(l).width)), h: lines.length * size * 1.25 };
+}
+function drawText(ctx, it) {
+  ctx.save();
+  ctx.translate(it.x, it.y);
+  const k = it.w / it.baseW; ctx.scale(k, k);
+  ctx.font = textFont(it.size, it.bold); ctx.fillStyle = it.color; ctx.textBaseline = 'top';
+  it.text.split('\n').forEach((l, i) => ctx.fillText(l, 0, i * it.size * 1.25 + it.size * 0.1));
+  ctx.restore();
+}
+
 export function drawItem(ctx, it, onImgLoad) {
   if (it.t === 's') return drawStroke(ctx, it);
+  if (it.t === 'x') return drawText(ctx, it);
   if (it.t === 'e') return drawElement(ctx, it);
   if (it.t === 'i' || it.t === 'f') {
     const im = getImage(it.src, onImgLoad);

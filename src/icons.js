@@ -18,5 +18,8 @@ export const ICONS = {
   update: s('<path d="M12 3v12M7 10l5 5 5-5"/><path d="M5 21h14"/>'),
   home: s('<path d="M3 11l9-7 9 7"/><path d="M5 10v10h14V10"/><path d="M10 20v-6h4v6"/>'),
   inbox: s('<path d="M3 13l3-8h12l3 8v6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/><path d="M3 13h5l1.5 3h5L16 13h5"/>'),
+  text: s('<path d="M5 6V4.5h14V6M12 4.5v15M9 19.5h6"/>'),
+  geo: s('<path d="M3.5 20.5L20.5 3.5v17z"/><path d="M8.5 20.5v-2.5M12.5 20.5v-2.5M16.5 20.5v-4M20.5 8.5h-2.5M20.5 12.5h-2.5"/>'),
+  present: s('<rect x="2.5" y="4" width="19" height="13" rx="2"/><path d="M12 17v3.5M8 20.5h8"/><path d="M10 8.2v5l4.3-2.5z" fill="currentColor"/>'),
   menu: s('<path d="M4 6.5h16M4 12h16M4 17.5h16"/>'),
 };
