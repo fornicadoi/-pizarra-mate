@@ -15,7 +15,7 @@ import {
 } from './geometry.js';
 import { loadMathJax, texToSvg, svgDataUrl } from './formula.js';
 import { ELEMENTS, newElement, drawElementThumb, sampleExplicit, sampleImplicit } from './elements.js';
-import { buildPdf, savePdf, fileStamp } from './pdf.js';
+import { buildPdf, savePdf, fileStamp, pageRegions } from './pdf.js';
 
 // ============================================================
 // Estado
@@ -54,10 +54,15 @@ function markDirty() {
 }
 function makeThumb(d) {
   try {
+    const pg = d.pages[Math.min(d.cur || 0, d.pages.length - 1)];
+    const r = pageRegions(pg)[0];
     const c = document.createElement('canvas'); c.width = 480; c.height = 216;
     const x = c.getContext('2d');
-    x.setTransform(480 / PAGE_W, 0, 0, 216 / PAGE_H, 0, 0);
-    drawPage(x, d.pages[Math.min(d.cur || 0, d.pages.length - 1)]);
+    x.fillStyle = '#fff'; x.fillRect(0, 0, 480, 216);
+    const k = Math.min(480 / r.w, 216 / r.h);
+    const vr = { x: r.x - (480 / k - r.w) / 2, y: r.y - (216 / k - r.h) / 2, w: 480 / k, h: 216 / k };
+    x.setTransform(k, 0, 0, k, -vr.x * k, -vr.y * k);
+    drawPage(x, pg, null, vr, k);
     return c.toDataURL('image/jpeg', 0.78);
   } catch { return ''; }
 }
@@ -154,7 +159,7 @@ function loadRemoteDoc(st) {
   if (doc.cur >= doc.pages.length) doc.cur = 0;
   history.clear(); selection = []; $('#sel-bar').classList.add('hidden');
   resetSync();
-  setZoom(1); updatePageBadge(); updateUndoButtons();
+  viewMem.clear(); homeView(); updatePageBadge(); updateUndoButtons();
   drawStaticNow(); renderLive();
   document.title = `${st.name} · Pizarra Mate`;
 }
@@ -211,7 +216,7 @@ async function openNotebook(id, fromEl) {
   resetSync();
   if (transport && transport.active() && !REMOTE) transport.send({ op: 'open', from: clientId, ...docSnapshot(true) });
   setTool('pen');
-  setZoom(1);
+  viewMem.clear(); homeView();
   updatePageBadge(); updateUndoButtons();
   drawStaticNow(); renderLive();
   // animación: la miniatura "vuela" hasta ocupar la hoja
@@ -321,14 +326,23 @@ function availRect() {
   return settings.left ? { x: 0, y: 0, w: cw - bar, h: ch } : { x: bar, y: 0, w: cw - bar, h: ch };
 }
 function baseScale() { const a = availRect(); return Math.min(a.w / PAGE_W, a.h / PAGE_H); }
+// Lienzo infinito: no hay bordes. Solo un límite enorme de seguridad.
+const MIN_Z = 0.2, MAX_Z = 6;
 function clampView() {
+  const L = 4e5;
+  view.ox = Math.max(-L, Math.min(L, view.ox));
+  view.oy = Math.max(-L, Math.min(L, view.oy));
+}
+// Vista inicial: el "marco" 20:9 de la página centrado (lo que se ve al abrir)
+function homeView() {
   const a = availRect();
-  const pw = PAGE_W * view.s, ph = PAGE_H * view.s;
-  view.ox = pw <= a.w ? a.x + (a.w - pw) / 2 : Math.min(a.x, Math.max(a.x + a.w - pw, view.ox));
-  view.oy = ph <= a.h ? a.y + (a.h - ph) / 2 : Math.min(a.y, Math.max(a.y + a.h - ph, view.oy));
+  view.z = 1; view.s = baseScale();
+  view.ox = a.x + (a.w - PAGE_W * view.s) / 2;
+  view.oy = a.y + (a.h - PAGE_H * view.s) / 2;
+  updateZoomUI();
 }
 function setZoom(z, cx, cy) {
-  z = Math.max(1, Math.min(5, z));
+  z = Math.max(MIN_Z, Math.min(MAX_Z, z));
   const a = availRect();
   if (cx === undefined) { cx = a.x + a.w / 2; cy = a.y + a.h / 2; }
   const wx = (cx - view.ox) / view.s, wy = (cy - view.oy) / view.s;
@@ -338,8 +352,29 @@ function setZoom(z, cx, cy) {
   updateZoomUI();
 }
 function updateZoomUI() {
-  const z = Math.round(view.z * 10) / 10;
-  $('#btn-zoom span').textContent = (Number.isInteger(z) ? z : z.toFixed(1)) + '×';
+  const z = view.z < 1 ? Math.round(view.z * 100) / 100 : Math.round(view.z * 10) / 10;
+  $('#btn-zoom span').textContent = (Number.isInteger(z) ? z : z.toFixed(view.z < 1 ? 2 : 1).replace(/0$/, '')) + '×';
+}
+// "Ver todo": encuadra todo lo escrito en la página
+function fitAll() {
+  if (!doc) return;
+  const items = page().items;
+  if (!items.length) { homeView(); renderStatic(); renderLive(); return; }
+  const b = unionBBox(items), pad = 40;
+  const a = availRect();
+  const z = Math.max(MIN_Z, Math.min(MAX_Z, Math.min(a.w / (b.w + 2 * pad), a.h / (b.h + 2 * pad)) / baseScale()));
+  view.z = z; view.s = baseScale() * z;
+  view.ox = a.x + a.w / 2 - (b.x + b.w / 2) * view.s;
+  view.oy = a.y + a.h / 2 - (b.y + b.h / 2) * view.s;
+  clampView(); updateZoomUI(); renderStatic(); renderLive();
+}
+// Cada página recuerda dónde la dejaste (mientras la app esté abierta)
+const viewMem = new Map();
+function rememberView() { if (doc) viewMem.set(page().id, { z: view.z, ox: view.ox, oy: view.oy }); }
+function restoreView() {
+  const v = doc && viewMem.get(page().id);
+  if (!v) { homeView(); return; }
+  view.z = v.z; view.s = baseScale() * v.z; view.ox = v.ox; view.oy = v.oy; updateZoomUI();
 }
 const toWorld = (sx, sy) => [(sx - view.ox) / view.s, (sy - view.oy) / view.s];
 const toScreen = (wx, wy) => [wx * view.s + view.ox, wy * view.s + view.oy];
@@ -348,11 +383,17 @@ function resize() {
   dpr = window.devicePixelRatio || 1;
   cw = window.innerWidth; ch = window.innerHeight;
   for (const c of [cvS, cvL]) { c.width = Math.round(cw * dpr); c.height = Math.round(ch * dpr); }
-  const z = view.z;
-  view.s = baseScale() * z;
-  clampView();
+  if (!cw0) homeView();
+  else {
+    // conserva el punto del centro al girar o cambiar el tamaño de la ventana
+    const wx = (cw0 / 2 - view.ox) / view.s, wy = (ch0 / 2 - view.oy) / view.s;
+    view.s = baseScale() * view.z;
+    view.ox = cw / 2 - wx * view.s; view.oy = ch / 2 - wy * view.s;
+  }
+  cw0 = cw; ch0 = ch;
   renderStatic(); renderLive();
 }
+let cw0 = 0, ch0 = 0;
 
 // ============================================================
 // Dibujo
@@ -363,20 +404,14 @@ function renderStatic() {
   staticQueued = true;
   requestAnimationFrame(() => { staticQueued = false; drawStaticNow(); });
 }
+function visibleWorldRect() { return { x: -view.ox / view.s, y: -view.oy / view.s, w: cw / view.s, h: ch / view.s }; }
 function drawStaticNow() {
   if (!doc) return;
   const c = ctxS;
   c.setTransform(1, 0, 0, 1, 0, 0);
-  c.clearRect(0, 0, cvS.width, cvS.height);
+  c.fillStyle = '#fff'; c.fillRect(0, 0, cvS.width, cvS.height);
   c.setTransform(dpr * view.s, 0, 0, dpr * view.s, dpr * view.ox, dpr * view.oy);
-  c.save();
-  c.shadowColor = 'rgba(0,0,0,.35)'; c.shadowBlur = 12 / view.s;
-  c.fillStyle = '#fff'; c.fillRect(0, 0, PAGE_W, PAGE_H);
-  c.restore();
-  c.save();
-  c.beginPath(); c.rect(0, 0, PAGE_W, PAGE_H); c.clip();
-  drawPage(c, page(), renderStatic);
-  c.restore();
+  drawPage(c, page(), renderStatic, visibleWorldRect(), view.s);
 }
 
 let liveQueued = false;
@@ -392,7 +427,7 @@ function drawLiveNow() {
   // en coordenadas de página
   c.setTransform(dpr * view.s, 0, 0, dpr * view.s, dpr * view.ox, dpr * view.oy);
   if (cur && cur.kind === 'draw') {
-    c.save(); c.beginPath(); c.rect(0, 0, PAGE_W, PAGE_H); c.clip();
+    c.save();
     if (cur.shape) drawLiveStroke(c, cur.shape.pts, { ...cur.style, k: true });
     else drawLiveStroke(c, cur.pts, cur.style, cur.pred);
     c.restore();
@@ -644,7 +679,7 @@ function updatePinch() {
   if (!pa || !pb) return;
   const d = Math.hypot(pa.x - pb.x, pa.y - pb.y);
   const mx = (pa.x + pb.x) / 2, my = (pa.y + pb.y) / 2;
-  view.z = Math.max(1, Math.min(5, pinch.z0 * d / pinch.d0));
+  view.z = Math.max(MIN_Z, Math.min(MAX_Z, pinch.z0 * d / pinch.d0));
   view.s = baseScale() * view.z;
   view.ox = mx - pinch.w[0] * view.s; view.oy = my - pinch.w[1] * view.s;
   clampView(); updateZoomUI();
@@ -1008,11 +1043,12 @@ function onBarClick(e) {
     if (tool === t && (t === 'pen' || t === 'eraser')) { syncPopovers(); showPop(t, b); return; }
     closePopovers(); setTool(t); return;
   }
+  if (b.dataset.act === 'fit') { closePopovers(); fitAll(); }
   if (b.dataset.act === 'undo') { closePopovers(); undo(); }
   if (b.dataset.act === 'redo') { closePopovers(); redo(); }
   if (b.dataset.act === 'zoom') {
     closePopovers();
-    const next = view.z < 1.5 ? 2 : view.z < 2.5 ? 3 : 1;
+    const next = view.z < 0.95 ? 1 : view.z < 1.5 ? 2 : view.z < 2.5 ? 3 : 1;
     setZoom(next); renderStatic(); renderLive();
   }
   if (b.dataset.pop) { syncPopovers(); showPop(b.dataset.pop, b); }
@@ -1115,9 +1151,10 @@ function addPage() {
   toast(`Página ${doc.cur + 1}`);
 }
 function goPage(i) {
+  rememberView();
   doc.cur = i;
   clearSelection();
-  setZoom(1);
+  restoreView();
   updatePageBadge(); updateUndoButtons();
   renderStatic(); renderLive(); markDirty();
 }

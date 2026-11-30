@@ -1,5 +1,6 @@
 // Dibujo de fondos y elementos. El contexto ya viene transformado a coordenadas de página.
 import { drawElement } from './elements.js';
+import { itemBBox, rectsIntersect } from './geometry.js';
 
 export const PAGE_W = 2000, PAGE_H = 900, CELL = 50;
 
@@ -31,17 +32,19 @@ export function cartesian(page) {
   };
 }
 
-function hLines(ctx, step, color, width, x0 = 0, x1 = PAGE_W) {
-  ctx.beginPath();
-  for (let y = step; y < PAGE_H; y += step) { ctx.moveTo(x0, y); ctx.lineTo(x1, y); }
-  ctx.strokeStyle = color; ctx.lineWidth = width; ctx.stroke();
+// Paso adaptativo: al alejar el zoom las líneas se espacian (nunca a menos de `minPx` en pantalla)
+function adapt(step, s, minPx) {
+  let st = step;
+  while (st * s < minPx) st *= 2;
+  return st;
 }
-function vLines(ctx, step, color, width) {
+function gridLines(ctx, R, step, color, width, s, minPx = 7) {
+  const st = adapt(step, s, minPx);
   ctx.beginPath();
-  for (let x = step; x < PAGE_W; x += step) { ctx.moveTo(x, 0); ctx.lineTo(x, PAGE_H); }
-  ctx.strokeStyle = color; ctx.lineWidth = width; ctx.stroke();
+  for (let x = Math.ceil(R.x / st) * st; x <= R.x + R.w; x += st) { ctx.moveTo(x, R.y); ctx.lineTo(x, R.y + R.h); }
+  for (let y = Math.ceil(R.y / st) * st; y <= R.y + R.h; y += st) { ctx.moveTo(R.x, y); ctx.lineTo(R.x + R.w, y); }
+  ctx.strokeStyle = color; ctx.lineWidth = Math.max(width, 0.7 / s); ctx.stroke();
 }
-function gridLines(ctx, step, color, width) { hLines(ctx, step, color, width); vLines(ctx, step, color, width); }
 
 function arrowHead(ctx, x, y, dir, size) {
   ctx.beginPath();
@@ -51,55 +54,68 @@ function arrowHead(ctx, x, y, dir, size) {
   ctx.closePath(); ctx.fill();
 }
 
-export function drawBackground(ctx, page) {
+// Fondo infinito: se dibuja solo la parte visible R (coordenadas de página); s = escala en pantalla.
+export function drawBackground(ctx, page, R, s) {
+  R = R || { x: 0, y: 0, w: PAGE_W, h: PAGE_H };
+  s = s || 1;
   ctx.fillStyle = '#ffffff';
-  ctx.fillRect(0, 0, PAGE_W, PAGE_H);
+  ctx.fillRect(R.x, R.y, R.w, R.h);
   const bg = page.bg || 'grid';
   ctx.lineCap = 'butt';
-  if (bg === 'grid') gridLines(ctx, CELL, '#d3dde8', 1.4);
-  else if (bg === 'mm') { gridLines(ctx, 10, '#eef2f6', 0.8); gridLines(ctx, CELL, '#cbd6e2', 1.5); }
+  if (bg === 'grid') gridLines(ctx, R, CELL, '#d3dde8', 1.4, s);
+  else if (bg === 'mm') { if (10 * s >= 5) gridLines(ctx, R, 10, '#eef2f6', 0.8, s, 5); gridLines(ctx, R, CELL, '#cbd6e2', 1.5, s); }
   else if (bg === 'dots') {
+    const st = adapt(CELL, s, 9), d = Math.max(4.4, 2 / s);
     ctx.fillStyle = '#a9b6c4';
-    for (let x = CELL; x < PAGE_W; x += CELL) for (let y = CELL; y < PAGE_H; y += CELL) {
-      ctx.beginPath(); ctx.arc(x, y, 2.6, 0, Math.PI * 2); ctx.fill();
-    }
+    for (let x = Math.ceil(R.x / st) * st; x <= R.x + R.w; x += st)
+      for (let y = Math.ceil(R.y / st) * st; y <= R.y + R.h; y += st) ctx.fillRect(x - d / 2, y - d / 2, d, d);
   } else if (bg === 'lines') {
-    hLines(ctx, 60, '#c9d7ea', 1.6);
-    ctx.beginPath(); ctx.moveTo(110, 0); ctx.lineTo(110, PAGE_H); ctx.strokeStyle = '#f2a7a7'; ctx.lineWidth = 2; ctx.stroke();
-  } else if (bg === 'cartesian') {
-    gridLines(ctx, CELL, '#dde5ee', 1.3);
-    const cx = PAGE_W / 2, cy = PAGE_H / 2, unit = page.unit || 1;
-    ctx.strokeStyle = '#334155'; ctx.fillStyle = '#334155'; ctx.lineWidth = 2.6;
-    ctx.beginPath(); ctx.moveTo(8, cy); ctx.lineTo(PAGE_W - 8, cy); ctx.moveTo(cx, PAGE_H - 8); ctx.lineTo(cx, 8); ctx.stroke();
-    arrowHead(ctx, PAGE_W - 4, cy, 'r', 22); arrowHead(ctx, cx, 4, 'u', 22);
-    ctx.font = 'italic 600 26px system-ui, sans-serif';
-    ctx.textAlign = 'right'; ctx.textBaseline = 'top'; ctx.fillText('x', PAGE_W - 12, cy + 14);
-    ctx.textAlign = 'left'; ctx.fillText('y', cx + 14, 6);
-    ctx.font = '17px system-ui, sans-serif'; ctx.fillStyle = '#475569'; ctx.lineWidth = 2;
-    const nx = Math.floor(cx / CELL) - 1, ny = Math.floor(cy / CELL) - 1;
+    const st = adapt(60, s, 7);
     ctx.beginPath();
-    for (let i = -nx; i <= nx; i++) { if (!i) continue; const x = cx + i * CELL; ctx.moveTo(x, cy - 7); ctx.lineTo(x, cy + 7); }
-    for (let j = -ny; j <= ny; j++) { if (!j) continue; const y = cy - j * CELL; ctx.moveTo(cx - 7, y); ctx.lineTo(cx + 7, y); }
+    for (let y = Math.ceil(R.y / st) * st; y <= R.y + R.h; y += st) { ctx.moveTo(R.x, y); ctx.lineTo(R.x + R.w, y); }
+    ctx.strokeStyle = '#c9d7ea'; ctx.lineWidth = Math.max(1.6, 0.7 / s); ctx.stroke();
+    if (R.x <= 110 && R.x + R.w >= 110) { ctx.beginPath(); ctx.moveTo(110, R.y); ctx.lineTo(110, R.y + R.h); ctx.strokeStyle = '#f2a7a7'; ctx.lineWidth = Math.max(2, 0.8 / s); ctx.stroke(); }
+  } else if (bg === 'cartesian') {
+    gridLines(ctx, R, CELL, '#dde5ee', 1.3, s);
+    const cx = PAGE_W / 2, cy = PAGE_H / 2, unit = page.unit || 1;
+    const lw = Math.max(2.6, 1.2 / s);
+    ctx.strokeStyle = '#334155'; ctx.fillStyle = '#334155'; ctx.lineWidth = lw;
+    ctx.beginPath(); ctx.moveTo(R.x, cy); ctx.lineTo(R.x + R.w, cy); ctx.moveTo(cx, R.y + R.h); ctx.lineTo(cx, R.y); ctx.stroke();
+    // marcas y números (cada cuántos cuadros según el zoom)
+    let every = 2; while (every * CELL * s < 42) every *= every === 2 ? 2.5 : 2;
+    const fs = Math.max(17, 11 / s);
+    ctx.font = `${fs}px system-ui, sans-serif`; ctx.fillStyle = '#475569'; ctx.lineWidth = Math.max(2, 1 / s);
+    const tk = Math.max(7, 4 / s);
+    const i0 = Math.ceil((R.x - cx) / (CELL * every)), i1 = Math.floor((R.x + R.w - cx) / (CELL * every));
+    const j0 = Math.ceil((cy - R.y - R.h) / (CELL * every)), j1 = Math.floor((cy - R.y) / (CELL * every));
+    ctx.beginPath();
+    for (let i = i0; i <= i1; i++) { if (!i) continue; const x = cx + i * every * CELL; ctx.moveTo(x, cy - tk); ctx.lineTo(x, cy + tk); }
+    for (let j = j0; j <= j1; j++) { if (!j) continue; const y = cy - j * every * CELL; ctx.moveTo(cx - tk, y); ctx.lineTo(cx + tk, y); }
     ctx.stroke();
     ctx.textAlign = 'center'; ctx.textBaseline = 'top';
-    for (let i = -nx; i <= nx; i++) if (i && i % 2 === 0) ctx.fillText(fmtNum(i * unit), cx + i * CELL, cy + 10);
+    for (let i = i0; i <= i1; i++) if (i) ctx.fillText(fmtNum(i * every * unit), cx + i * every * CELL, cy + tk + 3 / s);
     ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
-    for (let j = -ny; j <= ny; j++) if (j && j % 2 === 0) ctx.fillText(fmtNum(j * unit), cx - 10, cy - j * CELL);
+    for (let j = j0; j <= j1; j++) if (j) ctx.fillText(fmtNum(j * every * unit), cx - tk - 3 / s, cy - j * every * CELL);
     ctx.textAlign = 'right'; ctx.textBaseline = 'top'; ctx.fillText('0', cx - 8, cy + 8);
+    // etiquetas x, y en el borde visible
+    ctx.font = `italic 600 ${Math.max(26, 14 / s)}px system-ui, sans-serif`; ctx.fillStyle = '#334155';
+    if (cy > R.y && cy < R.y + R.h) { ctx.textAlign = 'right'; ctx.textBaseline = 'top'; ctx.fillText('x', R.x + R.w - 70 / s, cy + 14 / s); }
+    if (cx > R.x && cx < R.x + R.w) { ctx.textAlign = 'left'; ctx.textBaseline = 'top'; ctx.fillText('y', cx + 14 / s, R.y + 40 / s); }
   } else if (bg === 'numberline') {
-    const y = PAGE_H / 2, x0 = 70, x1 = PAGE_W - 70, step = 100;
-    ctx.strokeStyle = '#1f2937'; ctx.fillStyle = '#1f2937'; ctx.lineWidth = 3;
-    ctx.beginPath(); ctx.moveTo(x0, y); ctx.lineTo(x1, y); ctx.stroke();
-    arrowHead(ctx, x1 + 6, y, 'r', 26); arrowHead(ctx, x0 - 6, y, 'l', 26);
-    ctx.font = '30px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+    const y = PAGE_H / 2, unit = page.unit || 1;
+    let step = 100; while (step * s < 34) step *= step / 100 === 2 ? 2.5 : 2;
+    ctx.strokeStyle = '#1f2937'; ctx.fillStyle = '#1f2937'; ctx.lineWidth = Math.max(3, 1.2 / s);
+    ctx.beginPath(); ctx.moveTo(R.x, y); ctx.lineTo(R.x + R.w, y); ctx.stroke();
+    ctx.font = `${Math.max(30, 12 / s)}px system-ui, sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+    const i0 = Math.ceil((R.x - PAGE_W / 2) / step), i1 = Math.floor((R.x + R.w - PAGE_W / 2) / step);
     ctx.beginPath();
-    for (let i = -9; i <= 9; i++) {
-      const x = PAGE_W / 2 + i * step;
-      ctx.moveTo(x, y - (i ? 14 : 20)); ctx.lineTo(x, y + (i ? 14 : 20));
-      for (let k = 1; k < 4 && i < 9; k++) { const xm = x + k * step / 4; ctx.moveTo(xm, y - 6); ctx.lineTo(xm, y + 6); }
+    for (let i = i0; i <= i1; i++) {
+      const x = PAGE_W / 2 + i * step, big = i === 0;
+      ctx.moveTo(x, y - (big ? 20 : 14)); ctx.lineTo(x, y + (big ? 20 : 14));
+      if (step === 100) for (let k = 1; k < 4; k++) { const xm = x + k * 25; ctx.moveTo(xm, y - 6); ctx.lineTo(xm, y + 6); }
     }
-    ctx.lineWidth = 2.4; ctx.stroke();
-    for (let i = -9; i <= 9; i++) ctx.fillText(fmtNum(i * (page.unit || 1)), PAGE_W / 2 + i * step, y + 26);
+    ctx.lineWidth = Math.max(2.4, 1 / s); ctx.stroke();
+    for (let i = i0; i <= i1; i++) ctx.fillText(fmtNum(i * (step / 100) * unit), PAGE_W / 2 + i * step, y + 26);
   } else if (bg === 'venn2' || bg === 'venn3') {
     ctx.strokeStyle = '#334155'; ctx.lineWidth = 3;
     ctx.strokeRect(160, 70, PAGE_W - 320, PAGE_H - 140);
@@ -205,9 +221,13 @@ export function drawItem(ctx, it, onImgLoad) {
   }
 }
 
-export function drawPage(ctx, page, onImgLoad) {
-  drawBackground(ctx, page);
-  for (const it of page.items) drawItem(ctx, it, onImgLoad);
+// R: zona visible (para no dibujar lo que está fuera de la pantalla en un lienzo infinito)
+export function drawPage(ctx, page, onImgLoad, R, s) {
+  drawBackground(ctx, page, R, s);
+  for (const it of page.items) {
+    if (R && !rectsIntersect(itemBBox(it), R)) continue;
+    drawItem(ctx, it, onImgLoad);
+  }
 }
 
 // Miniatura de fondo para el menú
@@ -216,5 +236,5 @@ export function drawBgThumb(canvas, bgId) {
   const w = canvas.width, h = canvas.height;
   const s = Math.max(w / PAGE_W, h / PAGE_H);
   ctx.setTransform(s, 0, 0, s, (w - PAGE_W * s) / 2, (h - PAGE_H * s) / 2);
-  drawBackground(ctx, { bg: bgId, unit: 1 });
+  drawBackground(ctx, { bg: bgId, unit: 1 }, { x: 0, y: 0, w: PAGE_W, h: PAGE_H }, 1);
 }

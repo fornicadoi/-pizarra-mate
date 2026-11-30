@@ -3,6 +3,7 @@ import { Capacitor } from '@capacitor/core';
 import { Filesystem, Directory } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
 import { PAGE_W, PAGE_H, drawPage, getImage } from './render.js';
+import { unionBBox, itemBBox, rectsIntersect } from './geometry.js';
 
 function waitImages(pages) {
   const srcs = new Set();
@@ -15,20 +16,51 @@ function waitImages(pages) {
   })));
 }
 
+// Zonas a exportar de una página del lienzo infinito:
+// - si todo cabe en el marco inicial, el marco (como siempre);
+// - si es algo más grande, un solo recuadro que lo abarca;
+// - si es enorme, mosaicos del tamaño del marco (se omiten los vacíos).
+export function pageRegions(page) {
+  const frame = { x: 0, y: 0, w: PAGE_W, h: PAGE_H };
+  if (!page.items.length) return [frame];
+  const b = unionBBox(page.items);
+  if (b.x >= -5 && b.y >= -5 && b.x + b.w <= PAGE_W + 5 && b.y + b.h <= PAGE_H + 5) return [frame];
+  const pad = 40;
+  const r = { x: b.x - pad, y: b.y - pad, w: b.w + 2 * pad, h: b.h + 2 * pad };
+  if (r.w <= PAGE_W * 1.6 && r.h <= PAGE_H * 1.6) {
+    // conserva proporción 20:9 si es posible, para que se vea como una hoja
+    const k = Math.max(r.w / PAGE_W, r.h / PAGE_H);
+    const w = PAGE_W * k, h = PAGE_H * k;
+    return [{ x: r.x + r.w / 2 - w / 2, y: r.y + r.h / 2 - h / 2, w, h }];
+  }
+  const out = [];
+  const cols = Math.ceil(r.w / PAGE_W), rows = Math.ceil(r.h / PAGE_H);
+  const x0 = r.x + r.w / 2 - cols * PAGE_W / 2, y0 = r.y + r.h / 2 - rows * PAGE_H / 2;
+  for (let j = 0; j < rows; j++) for (let i = 0; i < cols; i++) {
+    const t = { x: x0 + i * PAGE_W, y: y0 + j * PAGE_H, w: PAGE_W, h: PAGE_H };
+    if (page.items.some(it => rectsIntersect(itemBBox(it), t))) out.push(t);
+  }
+  return out.length ? out : [frame];
+}
+
 export async function buildPdf(pages) {
   await waitImages(pages);
-  const scale = 1.25;
-  const cv = document.createElement('canvas');
-  cv.width = Math.round(PAGE_W * scale); cv.height = Math.round(PAGE_H * scale);
-  const ctx = cv.getContext('2d');
-  const pdf = new jsPDF({ orientation: 'landscape', unit: 'pt', format: [PAGE_W * 0.4, PAGE_H * 0.4], compress: true });
-  pages.forEach((page, i) => {
-    if (i > 0) pdf.addPage([PAGE_W * 0.4, PAGE_H * 0.4], 'landscape');
-    ctx.setTransform(scale, 0, 0, scale, 0, 0);
-    drawPage(ctx, page);
-    const data = cv.toDataURL('image/jpeg', 0.9);
-    pdf.addImage(data, 'JPEG', 0, 0, PAGE_W * 0.4, PAGE_H * 0.4, undefined, 'FAST');
-  });
+  let pdf = null;
+  for (const page of pages) {
+    for (const r of pageRegions(page)) {
+      const scale = Math.min(2.2, 2600 / Math.max(r.w, r.h));
+      const cv = document.createElement('canvas');
+      cv.width = Math.round(r.w * scale); cv.height = Math.round(r.h * scale);
+      const ctx = cv.getContext('2d');
+      ctx.setTransform(scale, 0, 0, scale, -r.x * scale, -r.y * scale);
+      drawPage(ctx, page, null, r, scale);
+      const pw = r.w * 0.4 * (PAGE_W / Math.max(r.w, PAGE_W)), ph = pw * r.h / r.w;
+      const orient = pw >= ph ? 'landscape' : 'portrait';
+      if (!pdf) pdf = new jsPDF({ orientation: orient, unit: 'pt', format: [pw, ph], compress: true });
+      else pdf.addPage([pw, ph], orient);
+      pdf.addImage(cv.toDataURL('image/jpeg', 0.9), 'JPEG', 0, 0, pw, ph, undefined, 'FAST');
+    }
+  }
   return pdf;
 }
 
